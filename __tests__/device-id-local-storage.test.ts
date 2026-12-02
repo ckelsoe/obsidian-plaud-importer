@@ -62,12 +62,22 @@ describe('plaudDeviceId storage', () => {
 		expect(h.local[KEY]).toBe('captured');
 	});
 
-	it('clears this device id when the setting is cleared', async () => {
+	it('stores a cleared device id as empty, not removed', async () => {
 		const h = harness({ [KEY]: 'old' }, { settingsVersion: 99 });
 		await h.plugin.loadSettings();
 		h.plugin.settings.plaudDeviceId = '';
 		await h.plugin.saveSettings();
-		expect(KEY in h.local).toBe(false);
+		expect(h.local[KEY]).toBe('');
+	});
+
+	it('keeps a cleared id when another device syncs a legacy id back', async () => {
+		const h = harness(
+			{ [KEY]: '' },
+			{ settingsVersion: 99, plaudDeviceId: 'older-machine' },
+		);
+		await h.plugin.loadSettings();
+		expect(h.plugin.settings.plaudDeviceId).toBe('');
+		expect(h.local[KEY]).toBe('');
 	});
 });
 

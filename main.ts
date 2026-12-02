@@ -3016,14 +3016,13 @@ export default class PlaudImporterPlugin extends Plugin {
 	}
 
 	// Every settings write goes through here: the device id goes to this
-	// device's localStorage, everything else to data.json.
+	// device's localStorage, everything else to data.json. An empty id is
+	// stored as '' rather than removed, so a legacy id that an older version
+	// on another device syncs back into data.json is never adopted again.
 	private async persistSettings(data: PlaudImporterSettings): Promise<void> {
 		const { plaudDeviceId, ...synced } = data;
 		await this.saveData(synced);
-		this.app.saveLocalStorage(
-			DEVICE_ID_STORAGE_KEY,
-			plaudDeviceId.length > 0 ? plaudDeviceId : null,
-		);
+		this.app.saveLocalStorage(DEVICE_ID_STORAGE_KEY, plaudDeviceId);
 	}
 
 	/**
