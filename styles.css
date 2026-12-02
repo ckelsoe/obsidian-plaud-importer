@@ -894,3 +894,15 @@
 	white-space: nowrap;
 	color: var(--text-muted);
 }
+
+/* Collapsed reference text inside a setting's description. */
+.plaud-importer-reference {
+	margin-top: var(--size-4-1);
+}
+.plaud-importer-reference > summary {
+	cursor: pointer;
+	color: var(--text-accent);
+}
+.plaud-importer-reference[open] > summary {
+	margin-bottom: var(--size-4-1);
+}

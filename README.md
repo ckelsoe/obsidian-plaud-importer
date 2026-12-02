@@ -2,7 +2,7 @@
 
 <!-- slop-check: off. Em dashes and AI filler are kept out of this file by hand. The file-level hook is off only because it has two unfixable false positives here: the H1 is the product name "Plaud Importer" (a proper noun the sentence-case rule rejects), and its rule-of-three heuristic fires on factual enumerations that are the tail of longer lists (e.g. a six-item artifact list). New prose here still follows the writing rules by hand. -->
 
-[![CI](https://img.shields.io/github/actions/workflow/status/ckelsoe/obsidian-plaud-importer/ci.yml?branch=main&label=CI&logo=github)](https://github.com/ckelsoe/obsidian-plaud-importer/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/actions/workflow/status/ckelsoe/obsidian-plaud-importer/release.yml?label=Release&logo=github)](https://github.com/ckelsoe/obsidian-plaud-importer/actions/workflows/release.yml) [![GitHub Downloads](https://img.shields.io/github/downloads/ckelsoe/obsidian-plaud-importer/total?logo=github&label=Downloads)](https://github.com/ckelsoe/obsidian-plaud-importer/releases) [![GitHub Stars](https://img.shields.io/github/stars/ckelsoe/obsidian-plaud-importer?style=flat&logo=github&label=Stars)](https://github.com/ckelsoe/obsidian-plaud-importer) [![Obsidian](https://img.shields.io/badge/Obsidian-v1.11.4%2B-7C3AED?logo=obsidian&logoColor=white)](https://obsidian.md) [![License](https://img.shields.io/github/license/ckelsoe/obsidian-plaud-importer)](https://github.com/ckelsoe/obsidian-plaud-importer/blob/main/LICENSE) [![Latest Release](https://img.shields.io/github/v/release/ckelsoe/obsidian-plaud-importer?label=Latest)](https://github.com/ckelsoe/obsidian-plaud-importer/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/ckelsoe/obsidian-plaud-importer/ci.yml?branch=main&label=CI&logo=github)](https://github.com/ckelsoe/obsidian-plaud-importer/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/actions/workflow/status/ckelsoe/obsidian-plaud-importer/release.yml?label=Release&logo=github)](https://github.com/ckelsoe/obsidian-plaud-importer/actions/workflows/release.yml) [![GitHub Downloads](https://img.shields.io/github/downloads/ckelsoe/obsidian-plaud-importer/total?logo=github&label=Downloads)](https://github.com/ckelsoe/obsidian-plaud-importer/releases) [![GitHub Stars](https://img.shields.io/github/stars/ckelsoe/obsidian-plaud-importer?style=flat&logo=github&label=Stars)](https://github.com/ckelsoe/obsidian-plaud-importer) [![Obsidian](https://img.shields.io/badge/Obsidian-v1.13.1%2B-7C3AED?logo=obsidian&logoColor=white)](https://obsidian.md) [![License](https://img.shields.io/github/license/ckelsoe/obsidian-plaud-importer)](https://github.com/ckelsoe/obsidian-plaud-importer/blob/main/LICENSE) [![Latest Release](https://img.shields.io/github/v/release/ckelsoe/obsidian-plaud-importer?label=Latest)](https://github.com/ckelsoe/obsidian-plaud-importer/releases/latest)
 
 > ## ⚠️ Early Alpha
 >
@@ -79,7 +79,7 @@ Plaud does not offer an official API yet, so this plugin works by using Plaud's 
 
 ## Requirements
 
-- **Obsidian 1.11.4 or newer.** Required for the `SecretStorage` / `SecretComponent` APIs used to handle the Plaud token securely.
+- **Obsidian 1.13.1 or newer.** Required for the settings pages, and for the `SecretStorage` / `SecretComponent` APIs that keep the Plaud token secure.
 - **Desktop only** (`isDesktopOnly: true`). The authentication path depends on Electron APIs (including the separate sign-in window) that are not available on Obsidian Mobile. This restriction will be lifted when Plaud ships a public OAuth API (see [Plaud API status](#plaud-api-status) below).
 - **A Plaud.AI account** with access to the recordings you want to import.
 
@@ -126,7 +126,7 @@ Because Plaud has no official API, which method works depends on **how you log i
 
 Use this if you log in to Plaud with an **email address and password**.
 
-1. In **Settings → Community plugins → Plaud Importer**, under **Sign in**, click **Sign in** next to **Sign in with email**.
+1. In **Settings → Community plugins → Plaud Importer**, open **Account and sign-in**, then click **Sign in** next to **Sign in with email**.
 2. A separate sign-in window opens with Plaud's website. Log in with your email and password.
 3. Once you reach your library, the plugin captures your token automatically and the window closes. The **Plaud token** status changes to **"connected."**
 
@@ -142,7 +142,7 @@ Use this if you log in to Plaud with **single sign-on (SSO) through a Google or 
 
 **One-time setup (do this once):**
 
-1. In the plugin settings under **Sign in**, find **Sign in with Google or Apple** and click **Set up bookmark**. A small page opens in your default web browser.
+1. In the plugin settings, open **Account and sign-in**, find **Sign in with Google or Apple** and click **Set up bookmark**. A small page opens in your default web browser.
 2. That page shows a button labeled **Plaud → Obsidian (v2)**. **Drag that button up onto your browser's bookmarks bar.** If you do not see a bookmarks bar, press **Ctrl+Shift+B** (Windows/Linux) or **Cmd+Shift+B** (Mac) to show it, then drag the button onto it.
 3. The bookmark is now saved. You will not need to repeat this step.
 
@@ -170,7 +170,7 @@ How long a sign-in lasts depends on the sign-in method. A session from the email
 
 The token is stored in Obsidian's per-vault secret storage either way. It is **never written to `data.json`** and does not travel through Obsidian Sync. Switching vaults requires re-connecting.
 
-**Plaud 3.0 and Plaud 4.0:** Plaud is moving accounts from Plaud 3.0 to Plaud 4.0, and both work. The plugin detects which one your account is on each time you sign in, and switches to 4.0 by itself when Plaud moves your account. The **Plaud version** setting under Sign in shows what was detected. Leave it on **Auto** unless support asks you to change it.
+**Plaud 3.0 and Plaud 4.0:** Plaud is moving accounts from Plaud 3.0 to Plaud 4.0, and both work. The plugin detects which one your account is on each time you sign in, and switches to 4.0 by itself when Plaud moves your account. The **Plaud version** setting on the **Account and sign-in** page shows what was detected. Leave it on **Auto** unless support asks you to change it.
 
 Regional accounts (EU and others) need no extra setup. If Plaud routes your account to a regional server, the plugin detects it on the first import and remembers it.
 
@@ -351,7 +351,7 @@ Off by default. When on, captures API request/response metadata and parsed resul
 
 When something breaks, a debug log is the most useful thing to attach to an issue. It records the API requests and responses the plugin made (auth headers are stripped automatically; payloads may contain transcript text and recording metadata, so review before posting).
 
-1. **Settings → Community plugins → Plaud Importer**, turn on **Debug logging**.
+1. **Settings → Community plugins → Plaud Importer → Ribbon and debugging**, turn on **Debug logging**.
 2. Reproduce the problem (run the import that failed, etc.).
 3. Open the command palette and run **Plaud Importer: Debug: copy debug log to clipboard**.
 4. Paste it into your GitHub issue. Turn Debug logging back off when you are done.

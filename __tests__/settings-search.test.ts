@@ -6,7 +6,6 @@
 // re-evaluates it.
 
 import type { App } from 'obsidian';
-import { setMockApiVersion } from './__mocks__/obsidian';
 import {
 	PlaudImporterSettingsTab,
 	type SettingsTabHost,
@@ -128,20 +127,40 @@ describe('settings search', () => {
 		expect(shown(items, 'Sources')).toBe(true);
 	});
 
-	it('does not call update() before Obsidian 1.13, where it does not exist', async () => {
-		setMockApiVersion('1.12.7');
-		try {
-			const { tab, update } = makeTab();
-			await tab.setControlValue('autoSyncEnabled', true);
-			expect(update).not.toHaveBeenCalled();
-		} finally {
-			setMockApiVersion(null);
-		}
-	});
-
 	it('does not re-evaluate visibility for a setting no row depends on', async () => {
 		const { tab, update } = makeTab();
 		await tab.setControlValue('customTags', 'meeting');
 		expect(update).not.toHaveBeenCalled();
 	});
+
+	it.each([
+		['', 'Not signed in', 'warning'],
+		['not-a-jwt', 'Sign in again', 'warning'],
+		[jwt(-3600), 'Sign in again', 'warning'],
+		[jwt(3600), 'Signed in', null],
+	])('shows the account entry for token %j as %s', (token, value, status) => {
+		const settings = structuredClone(DEFAULT_SETTINGS);
+		const plugin = {
+			settings,
+			readStoredTokenValue: () => token,
+		} as unknown as SettingsTabHost;
+		const tab = new PlaudImporterSettingsTab({} as App, plugin);
+		const page = (
+			tab.getSettingDefinitions() as unknown as {
+				name?: string;
+				displayValue?: () => string;
+				status?: () => string | null;
+			}[]
+		).find((i) => i.name === 'Account and sign-in');
+		expect(page?.displayValue?.()).toBe(value);
+		expect(page?.status?.()).toBe(status);
+	});
 });
+
+// A JWT whose exp is this many seconds from now.
+function jwt(fromNowSeconds: number): string {
+	const part = (o: object) =>
+		Buffer.from(JSON.stringify(o)).toString('base64url');
+	const exp = Math.floor(Date.now() / 1000) + fromNowSeconds;
+	return `${part({ alg: 'HS256' })}.${part({ exp })}.sig`;
+}

@@ -1,7 +1,8 @@
 /**
- * The settings tab: every control the user sees, in both of the two rendering
- * paths the plugin still has to support (Obsidian 1.13+ reads
- * getSettingDefinitions(), older builds call display()).
+ * The settings tab: every control the user sees, declared through
+ * getSettingDefinitions() (Obsidian 1.13.1+). The top level shows the
+ * connection status and one sub-page per area; long reference text sits in a
+ * collapsed "How it works" block under its row.
  *
  * Extracted from main.ts, where it was the largest single thing in a 5,684
  * line file. The copy constants come with it: the token reference tables and
@@ -19,7 +20,6 @@ import {
 	Setting,
 	type TextComponent,
 	type SettingDefinitionItem,
-	requireApiVersion,
 	setIcon,
 } from 'obsidian';
 import { describeTokenLifetime, readTokenLifetime } from './plaud-token';
@@ -112,19 +112,17 @@ export interface SettingsTabHost extends Plugin {
 const SIGN_IN_NOTE =
 	"Plaud has no official API, so this plugin relies on their internal one. That makes sign-in fragile, and it may stop working when Plaud changes that internal API. We expect this whole process to get much simpler once Plaud releases an official API. There are two ways to sign in, depending on how you log in to Plaud. Use 'Sign in with email' if you log in with an email address and password. Use 'Sign in with Google or Apple' if you use single sign-on (SSO) through a Google or Apple account. How long you stay signed in depends on the method and which Plaud portal your account is on. An email sign-in renews itself in the background for about 30 days before asking you to sign in again. A Google or Apple sign-in is less reliable: on the new portal the plugin tries to renew it in the background but Plaud can still end it early, and on the current portal the plugin cannot renew it at all and it usually lasts about 24 hours, so if your Plaud account also has a password, the email sign-in is the steadier choice. Plaud cannot add a password to an account that was created with Google or Apple. The status line under Plaud token shows your session's actual expiry and whether background renewal is active for it. When the session lapses the plugin shows a one-click Reconnect that reopens the sign-in matching your account.";
 
-// Automatic-sync toggle description. ONE constant consumed by both settings
-// paths (the 1.13+ declarative definitions and the 1.12 imperative display()
-// fallback) so the two can never drift; before this hoist they shipped as two
-// byte-identical 731-character literals. Wording (issue #78): session length
-// is set by Plaud and varies by account, so this promises no specific
-// lifetime.
+// Automatic-sync toggle. Wording (issue #78): session length is set by Plaud
+// and varies by account, so this promises no specific lifetime.
 const AUTO_SYNC_DESC =
-	"Off by default. Runs a background import on a schedule, unattended and never prompting. It uses your default import options: new recordings are imported, and a recording you changed in Plaud (edited speaker names, corrected transcript, or finished processing) is re-imported. IMPORTANT: a re-import OVERWRITES the imported section of that note and its downloaded artifacts with Plaud's current version, so edits you made inside that section or to its attachment files are lost on the next change. Text you write above or below the imported section is kept, except on the first re-import of a note imported before version 0.46.0, which replaces it whole. Only recordings that actually changed are touched; unchanged notes are never modified. Desktop only. The background sync runs between sign-ins for as long as your Plaud session lasts (set by Plaud and shown in the status line under Plaud token), pausing for a one-click reconnection when the session expires.";
+	'Off by default. Desktop only. Imports new recordings and re-imports changed ones on a schedule, without asking.';
+const AUTO_SYNC_DETAIL =
+	"A re-import overwrites the imported section of the note and its downloaded files with Plaud's current version, so edits inside that section are lost. Text you write above or below the section is kept, except on the first re-import of a note imported before version 0.46.0. Unchanged notes are never touched. Sync runs for as long as your Plaud session lasts and pauses for a one-click reconnect when it ends.";
 
-// Transcript rendering rows, shared by both settings paths so they cannot drift.
+// Transcript rendering rows.
 const TRANSCRIPT_PLACEMENT_NAME = 'Transcript layout';
 const TRANSCRIPT_PLACEMENT_DESC =
-	"Where each note's transcript goes. Under a heading is the original layout. A collapsed callout keeps the transcript out of the note's headings; chapters show as a plain list with bold titles, because Obsidian cannot jump to a chapter inside a callout. A separate file puts the transcript in Transcript.md in the note's attachments folder, either embedded (it still reads inline) or linked (the note stays short). Applies to notes you import or re-import from now on; existing notes change only when re-imported.";
+	"Where each note's transcript goes. A callout keeps it out of the note's headings; a separate file goes in the note's attachments folder. Applies to new imports and re-imports.";
 const TRANSCRIPT_PLACEMENT_OPTIONS: Record<string, string> = {
 	heading: 'In the note, under a heading',
 	callout: 'In the note, in a collapsed callout',
@@ -132,21 +130,20 @@ const TRANSCRIPT_PLACEMENT_OPTIONS: Record<string, string> = {
 	'file-link': 'Separate file, linked from the note',
 };
 const FOLD_TRANSCRIPT_DESC =
-	"Collapse the transcript heading when the note is created so the transcript doesn't dominate the view on open. Click the chevron next to the heading to expand it. Does not apply to the callout layout, which is always collapsed. Skipped on a re-import when you have written text below the imported section, because collapsing the transcript would hide that text too.";
+	'Collapse the transcript heading in new notes. Not done when you have written text below the imported section.';
 const TRANSCRIPT_HEADING_LEVEL_DESC =
-	"Heading level of the 'transcript' heading in the heading and separate-file layouts. Chapter headings in the heading layout render one level below (level 4 gives an h4 transcript and h5 chapters). Not used by the callout layout.";
+	'Level of the transcript heading. Chapter headings use the next level down.';
 
 const RECORDING_SOURCES_DESC =
-	'Off by default, so every recording is imported. Turn on to import only the sources you pick below, for both manual import and automatic sync. Useful when one of your Plaud devices records things you do not want in your vault (for example a personal NotePin), so automatic sync stops pulling them in.';
+	'Off by default. Import only from the sources checked below, in manual imports and automatic sync.';
 
 const RECORDING_SOURCES_CONTROL_DESC =
-	'Load your devices, then uncheck any whose recordings you do not want imported. A source stays imported unless you uncheck it, so a device you add later is included by default until you change it here. Only applies when the setting above is on.';
+	'Load your devices, then uncheck the ones to skip. A device you add later is included until you uncheck it.';
 
-// Subfolder template documentation, shared by the declarative settings
-// (1.13+) and the imperative display() fallback (1.12) so both render the
-// identical token reference. Strings are held in consts (not inline literals
-// at createEl/setDesc) so the obsidianmd sentence-case lint, which inspects
-// literal arguments, leaves the token examples and proper nouns alone.
+// Subfolder template documentation, shown in the row's collapsed reference.
+// Strings are held in consts (not inline literals at createEl/setDesc) so the
+// obsidianmd sentence-case lint, which inspects literal arguments, leaves the
+// token examples and proper nouns alone.
 const SUBFOLDER_TEMPLATE_INTRO =
 	"Optional. Files each imported note into a subfolder of the output folder, built from the recording's own date. Leave empty to keep every note in one folder. Text inside {{ }} is a date format written in Moment style (the same syntax core Daily Notes uses); text outside the braces is kept as-is, and a forward slash (/) starts a new nested folder level, so {{YYYY}}/{{MM}} makes a year folder holding month folders. Separators like dashes and spaces are fine inside the braces; keep your own words (plain letters) outside them, since letters inside are read as date tokens. You can also use {{title}}, the recording title (with a leading date removed, the same as in the note name), to build folder-note layouts like {{YYYY}}/{{title}}. A slash inside a title is turned into your forbidden-character replacement so the title stays a single folder. {{plaud-folder}} is the recording's Plaud folder name, so {{plaud-folder}}/{{YYYY}} mirrors your Plaud folders into the vault; a recording with no Plaud folder files under _unfiled.";
 
@@ -192,8 +189,8 @@ const SUBFOLDER_TEMPLATE_EXAMPLES_HEADING = 'Examples:';
 const SUBFOLDER_TEMPLATE_FOOTNOTE =
 	'Applies to new imports. A note you already imported stays where it is until a re-import overwrites it, and then it moves into the subfolder this template gives it, along with its attachments folder.';
 
-// Note-name template documentation, shared by the declarative settings (1.13+)
-// and the imperative display() fallback (1.12). Held in consts (not inline
+// Note-name template documentation, shown in the row's collapsed reference.
+// Held in consts (not inline
 // literals at createEl/setDesc) for the same reason as the subfolder strings
 // above: the sentence-case lint inspects literal arguments, so the token
 // examples and proper nouns stay untouched.
@@ -242,27 +239,20 @@ const NOTE_NAME_TEMPLATE_EXAMPLES_HEADING = 'Examples:';
 const NOTE_NAME_TEMPLATE_FOOTNOTE =
 	'Applies to new imports. A note you already imported keeps its name until a re-import overwrites it, and then it moves to the name this template gives it, along with its attachments folder.';
 
-// Description for the forbidden-character replacement setting. Held in a const so
-// the declarative (1.13+) and imperative (1.12) settings paths show identical
-// text and the sentence-case lint inspects one literal.
+// Description for the forbidden-character replacement setting.
 const FORBIDDEN_CHAR_REPLACEMENT_DESC =
-	'Character that replaces a slash, colon, or other character a file name or folder cannot contain, for example one that appears in a recording title. Must be a single character; the default is a dash.';
+	'One character that replaces a slash, colon or other character a file or folder name cannot contain. The default is a dash.';
 
-// Name and description for the duplicate-handling dropdown. Held in consts so
-// the declarative (1.13+) and imperative (1.12) settings paths show identical
-// text and cannot drift, and the sentence-case lint inspects one literal. The
-// wording scopes the setting to manual imports: background auto-sync runs
+// Description for the preserve-unknown-frontmatter toggle (#58).
+const PRESERVE_UNKNOWN_FRONTMATTER_DESC =
+	'On by default. A re-import keeps properties that you or another tool added. To have the plugin refresh one, add it under extra frontmatter with preserve off.';
+
+// The wording scopes the setting to manual imports: background auto-sync runs
 // headless with skip-for-new / overwrite-for-changed and never prompts, so
 // 'Ask each time' has no dialog to answer during a sync tick (issue #43).
-// Description for the preserve-unknown-frontmatter toggle (#58). Held in a const
-// so the declarative (1.13+) and imperative (1.12) settings paths show identical
-// text and the sentence-case lint inspects one literal.
-const PRESERVE_UNKNOWN_FRONTMATTER_DESC =
-	'On by default. When a re-import overwrites a note, keep any frontmatter property you added yourself, or that another tool wrote, that the plugin does not manage. Leave this on so downstream automation and hand-added properties survive a re-import. To let the plugin manage and refresh a specific property instead, add it as an extra frontmatter row with preserve turned off.';
-
 const DUPLICATE_HANDLING_NAME = 'Duplicate handling for manual imports';
 const DUPLICATE_HANDLING_DESC =
-	'Controls what happens when you run Import recent recordings and a note for the recording already exists. Skip keeps your copy, overwrite replaces the imported section (text you wrote around it is kept), and ask each time prompts you for each one. Automatic sync ignores this and never prompts.';
+	'What Import recent recordings does when a note already exists. Overwrite replaces only the imported section. Automatic sync never asks.';
 
 // [label, template] preset buttons. All dashes, so every preset is filename-safe.
 // ISO/US/EU cover the common date orders; putting the date after {{title}} (the
@@ -422,16 +412,12 @@ const DATETIME_TEMPLATE_EXAMPLES_HEADING = 'Examples:';
 const DATETIME_TEMPLATE_FOOTNOTE =
 	'Applies to new imports. A note you already imported keeps its datetime property until a re-import overwrites it, and then the property is rewritten from this template, or removed if the template is empty.';
 
-// Held in a const so both render paths show the same text.
 const PLAUD_VERSION_DESC =
-	'Plaud runs two platforms, Plaud 3.0 and Plaud 4.0. Auto detects which one your account is on each time you sign in, and switches when Plaud moves your account. Leave it on Auto unless support asks you to change it.';
+	'Leave on Auto. Each sign-in detects whether your account is on Plaud 3.0 or Plaud 4.0.';
 
-// Rendered in two places (the settings tab and the declarative registry), which
-// previously held two verbatim copies of this sentence. One definition so they
-// cannot drift, which matters here because the behavior it describes changed:
-// clearing is scoped to the calling vault since issue #87.
+// Clearing is scoped to the calling vault since issue #87.
 const CLEAR_SIGN_IN_DESC =
-	'Sign out of the embedded Plaud browser for this vault and wipe the stored token so the next sign-in starts completely fresh. Other vaults keep their own sign-ins. This also removes the older shared sign-in left over from before each vault had its own. Use this to reach the sign-in screen when it keeps signing you in automatically. Obsidian has no way to delete the secret entry, so an emptied one may stay in the token picker, but it holds no token.';
+	"Sign out of this vault's Plaud window and remove the stored token, so the next sign-in starts fresh. Other vaults keep their own sign-ins.";
 
 // Community discussion for this plugin. This must stay a never-expiring
 // discord.gg invite. A discord.com/channels/... deep link only resolves for
@@ -439,13 +425,63 @@ const CLEAR_SIGN_IN_DESC =
 // invite expires after 7 days and would rot in a shipped release.
 const DISCORD_URL = 'https://discord.gg/gd6tKJDPj4';
 
-// Same reason as the const above, and this one had ALREADY drifted: the
-// imperative path was missing the sentence explaining why the toggle is off by
-// default, so an Obsidian 1.12 user read a shorter description than a 1.13 one
-// for the same control. Pre-existing, found while this file was being split
-// out. One definition now.
 const AI_KEYWORDS_PROPERTY_DESC =
-	"When AI keywords are excluded from tags, write them to a keywords frontmatter property instead. Plaud's keyword list can run to hundreds of low-value entries per recording, so this is off by default. The property is searchable and Dataview-queryable but stays out of the tag pane.";
+	"Off by default. Write Plaud's AI keywords to a keywords property instead of the tags. The list can be long.";
+
+// Short row descriptions. Held in consts so the sentence-case lint, which
+// inspects literals written at the call site, leaves product names and
+// {{ }} tokens alone.
+const CONNECTION_DESC =
+	"Whether you are connected to Plaud. The token stays in Obsidian's secret storage, never in data.json.";
+const SIGN_IN_EMAIL_DESC =
+	'For an email and password login. A Plaud window opens and saves the token for you.';
+const SIGN_IN_BROWSER_DESC =
+	'For a Google or Apple login, which needs your normal browser. You sign in there and send the token back.';
+const TEST_CONNECTION_DESC =
+	'Check that the stored token can reach Plaud. Use it when imports start to fail.';
+const SIGN_IN_PORTAL_DESC =
+	'The Plaud web address the sign-in window opens. Change it only to use a regional portal.';
+const API_REGION_DESC =
+	'The Plaud API address, detected at sign-in. Change it only for a regional host.';
+const SUBFOLDER_TEMPLATE_DESC =
+	'Optional. Puts notes in subfolders built from the date, title or Plaud folder, for example {{YYYY}}/{{MM}}.';
+const NOTE_NAME_TEMPLATE_DESC =
+	"Each note's name, built from the recording date and title.";
+const DATETIME_TEMPLATE_DESC =
+	'Optional. Adds a datetime property in the format you choose.';
+const CUSTOM_FRONTMATTER_DESC =
+	'Your own properties for each imported note, as fixed text or tokens.';
+const TAG_MODE_DESC =
+	"Which tags go in the note's tags property. AI keywords are Plaud's topic guesses and can be many.";
+const PLACEHOLDER_DESC =
+	'When Plaud has no transcript or summary yet, write a placeholder note. A later import replaces it.';
+const SHOW_TRASHED_DESC =
+	'Include recordings from your Plaud trash in the import list.';
+const UPDATE_TITLE_DESC =
+	'Off by default. Renaming an imported note also renames the recording in Plaud. This is the only change the plugin makes in Plaud.';
+const DEBUG_LOGGING_DESC =
+	'For troubleshooting. Logs API traffic, never credentials, to the console and a buffer you can copy with a command. The log can include transcript text.';
+
+const SYNC_INTERVAL_OPTIONS: Record<string, string> = {
+	'15': 'Every 15 minutes',
+	'30': 'Every 30 minutes',
+	'60': 'Every hour',
+	'120': 'Every 2 hours',
+	'240': 'Every 4 hours',
+	'480': 'Every 8 hours',
+	'1440': 'Once a day',
+};
+
+// The "Included by default" toggles, counted for the page's summary value.
+const DEFAULT_CONTENT_KEYS = [
+	'includeTranscript',
+	'defaultIncludeSummary',
+	'defaultIncludeAttachments',
+	'defaultIncludeMindmap',
+	'defaultIncludeCard',
+	'defaultIncludeScreenshots',
+	'defaultIncludeAudio',
+];
 
 // Settings that another row's `visible` predicate reads, so a change to one
 // re-evaluates which rows show.
@@ -456,6 +492,9 @@ const VISIBILITY_PARENTS = new Set([
 	'autoSyncEnabled',
 	'sourceFilterEnabled',
 	'transcriptPlacement',
+	// Not visibility parents, but shown as a sub-page value.
+	'autoSyncIntervalMinutes',
+	...DEFAULT_CONTENT_KEYS,
 ]);
 
 // Exported for tests only (issue #90). The plugin registers this itself in
@@ -501,342 +540,8 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 		super.hide();
 	}
 
-	// Imperative settings tab for Obsidian < 1.13.0. Obsidian 1.13.0+ renders
-	// from getSettingDefinitions() and skips display() entirely; older builds
-	// have no knowledge of getSettingDefinitions() and call display() instead.
-	//
-	// This method and the render/row helpers it calls use ONLY pre-1.12 Obsidian
-	// APIs and never touch the 1.13.0 declarative SettingDefinition* types: the
-	// marketplace no-unsupported-api scan rejects any reference to a 1.13.0 API
-	// (the types included) while minAppVersion is below 1.13.0. The two paths
-	// describe the same settings, so any change here must be mirrored in
-	// getSettingDefinitions() below, and vice versa.
-	display(): void {
-		// A rebuild detaches every earlier preview row.
-		this.previewRefreshers.clear();
-		const { containerEl } = this;
-		containerEl.empty();
-
-		this.renderTokenControl(
-			this.makeSetting(
-				containerEl,
-				'Plaud token',
-				"Your stored Plaud token. The status below shows whether you are connected. The value stays in Obsidian's secret storage, never in data.json.",
-			),
-		);
-
-		new Setting(containerEl).setName('Sign in').setHeading();
-		this.renderSignInIntro(new Setting(containerEl));
-		this.renderSigninControl(
-			this.makeSetting(
-				containerEl,
-				'Sign in with email',
-				'Best for email and password logins. Click Sign in, log in to Plaud in the window that opens, and your token is saved automatically. Google and Apple logins do not work in this window; use the option below for those.',
-			),
-		);
-		this.renderBrowserSignInControl(
-			this.makeSetting(
-				containerEl,
-				'Sign in with Google or Apple',
-				'For Google and Apple logins, which only work in a real browser. The first time needs a one-time bookmark setup. After that, sign in to Plaud in your normal browser and send the token back with the steps below.',
-			),
-		);
-		this.renderTestControl(
-			this.makeSetting(
-				containerEl,
-				'Test connection',
-				'Check that your stored token can reach Plaud. Use this after signing in, or any time imports start failing, to see whether you need to sign in again.',
-			),
-		);
-		this.renderClearSignInControl(
-			this.makeSetting(containerEl, 'Clear sign-in', CLEAR_SIGN_IN_DESC),
-		);
-		this.renderPlaudVersionControl(
-			this.makeSetting(containerEl, 'Plaud version', PLAUD_VERSION_DESC),
-		);
-		this.renderPortalControl(
-			this.makeSetting(
-				containerEl,
-				'Sign-in portal',
-				'The Plaud portal the sign-in window opens. Defaults to web.plaud.ai, the main Plaud web app. Point it at your regional portal if you use a different one, and the token, workspace, and API region are all detected from wherever you sign in.',
-			),
-		);
-		this.renderRegionControl(
-			this.makeSetting(
-				containerEl,
-				'API region',
-				'Plaud API host this vault uses (an https plaud.ai or theplaud.com domain). Detected on sign-in; override it here only if a specific regional host is needed.',
-			),
-		);
-
-		new Setting(containerEl).setName('Output').setHeading();
-		this.addTextRow(
-			containerEl,
-			'Output folder',
-			'Folder inside your vault where imported notes are written.',
-			'outputFolder',
-			'Plaud',
-		);
-		this.renderSubfolderTemplateControl(
-			this.makeSetting(
-				containerEl,
-				'Subfolder template',
-				SUBFOLDER_TEMPLATE_INTRO,
-			),
-		);
-		this.renderNoteNameTemplateControl(
-			this.makeSetting(
-				containerEl,
-				'Note name template',
-				NOTE_NAME_TEMPLATE_INTRO,
-			),
-		);
-		this.renderDatetimeTemplateControl(
-			this.makeSetting(
-				containerEl,
-				'Datetime property',
-				DATETIME_TEMPLATE_INTRO,
-			),
-		);
-		this.renderFallbackTimezoneControl(
-			this.makeSetting(
-				containerEl,
-				'Fallback time zone',
-				FALLBACK_TIMEZONE_INTRO,
-			),
-		);
-		this.renderCustomFrontmatterControl(
-			this.makeSetting(
-				containerEl,
-				'Extra frontmatter',
-				CUSTOM_FRONTMATTER_INTRO,
-			),
-		);
-		this.addToggleRow(
-			containerEl,
-			'Preserve unknown frontmatter on re-import',
-			PRESERVE_UNKNOWN_FRONTMATTER_DESC,
-			'preserveUnknownFrontmatter',
-		);
-		this.addTextRow(
-			containerEl,
-			'Forbidden character replacement',
-			FORBIDDEN_CHAR_REPLACEMENT_DESC,
-			'forbiddenCharReplacement',
-			'-',
-		);
-
-		new Setting(containerEl)
-			.setName('Default artifact selection')
-			.setHeading();
-		this.addToggleRow(
-			containerEl,
-			'Transcript',
-			"Checked by default in import actions. You can override in 'review artifacts first'.",
-			'includeTranscript',
-		);
-		this.addToggleRow(
-			containerEl,
-			'Summary',
-			"Checked by default in import actions. You can override in 'review artifacts first'.",
-			'defaultIncludeSummary',
-		);
-		this.addToggleRow(
-			containerEl,
-			'Attachments',
-			'Checked by default in import actions when attachments are available.',
-			'defaultIncludeAttachments',
-		);
-		this.addToggleRow(
-			containerEl,
-			'Mindmap',
-			'Checked by default in import actions when a mindmap artifact is available.',
-			'defaultIncludeMindmap',
-		);
-		this.addToggleRow(
-			containerEl,
-			'Card',
-			'Checked by default in import actions when a card artifact is available.',
-			'defaultIncludeCard',
-		);
-		this.addToggleRow(
-			containerEl,
-			'Screenshots',
-			'Checked by default in import actions when a recording has screenshots you captured during it.',
-			'defaultIncludeScreenshots',
-		);
-		this.addToggleRow(
-			containerEl,
-			'Audio',
-			'Off by default. Downloads the original recording audio (about 15 MB per hour) for every recording you import, which can grow your vault by gigabytes and slow Obsidian Sync and backups. Leave off unless you want the audio in your vault.',
-			'defaultIncludeAudio',
-		);
-
-		new Setting(containerEl).setName('Appearance').setHeading();
-		this.addToggleRow(
-			containerEl,
-			'Show ribbon icon',
-			"Display the plaud importer icon in Obsidian's left rail. Turn off if you prefer to launch imports only from the command palette.",
-			'showRibbonIcon',
-		);
-		this.renderRibbonControl(
-			this.makeSetting(
-				containerEl,
-				'Ribbon icon',
-				"Which icon to display in the left rail. Only applies when 'show ribbon icon' is on.",
-			),
-		);
-
-		new Setting(containerEl).setName('Tags').setHeading();
-		this.addDropdownRow(
-			containerEl,
-			'Tag mode',
-			"Which Plaud tag sources land in the note's tags frontmatter. Plaud tags are the ones you set on a recording in the Plaud app; AI keywords are Plaud's per-recording topic guesses, which can flood the tag pane.",
-			'tagMode',
-			{
-				none: 'No tags',
-				custom: 'Custom tags only',
-				plaud: 'Plaud tags (no AI keywords)',
-				all: 'All tags',
-			},
-		);
-		this.addTextRow(
-			containerEl,
-			'Custom tags',
-			"Comma-separated tags added to every imported note, except in 'no tags' mode.",
-			'customTags',
-			'plaud-meeting',
-		);
-		this.addToggleRow(
-			containerEl,
-			'Keep AI keywords as note property',
-			AI_KEYWORDS_PROPERTY_DESC,
-			'aiKeywordsAsProperty',
-		);
-
-		new Setting(containerEl).setName('Import dialog').setHeading();
-		this.addDropdownRow(
-			containerEl,
-			DUPLICATE_HANDLING_NAME,
-			DUPLICATE_HANDLING_DESC,
-			'onDuplicate',
-			{ skip: 'Skip', overwrite: 'Overwrite', prompt: 'Ask each time' },
-		);
-		this.addToggleRow(
-			containerEl,
-			'Auto-close summary',
-			'Close the import window automatically after a fully successful import. A run with any failure keeps the window open so the errors stay visible. Clicking inside the window cancels the countdown.',
-			'autoCloseSummary',
-		);
-		this.addTextRow(
-			containerEl,
-			'Auto-close delay',
-			'Seconds to wait before the summary closes itself. Only applies when auto-close is on.',
-			'autoCloseSummarySeconds',
-			'20',
-		);
-		this.addToggleRow(
-			containerEl,
-			'Write placeholder for unprocessed recordings',
-			'When Plaud has a recording but reports no transcript or summary for it yet (a Plaud-side issue, not a plugin error), write a placeholder note with the recording ID and a link back to Plaud instead of recording a failure. A later successful import replaces the placeholder automatically. Turn off to keep such recordings as plain failures with no file written.',
-			'writePlaceholderForUnprocessed',
-		);
-		this.renderTrashedToggle(
-			this.makeSetting(
-				containerEl,
-				'Show trashed recordings',
-				'Include recordings that are in your Plaud trash in the import list. Off by default, matching the Plaud app, which hides trash. Trashed recordings are usually short accidental clips with no transcript. Turn on to import something you trashed in Plaud but still want in your vault.',
-			),
-		);
-		this.addToggleRow(
-			containerEl,
-			'Update the recording title on rename',
-			"Off by default. When on, renaming an imported recording (with the Rename recording command or by renaming the note in the file explorer) also updates that recording's title in Plaud to match the new note name, including any date prefix. This is the only change the plugin writes back to Plaud. When off, the Rename recording command asks each time whether to update Plaud, and a file-explorer rename stays local.",
-			'autoUpdatePlaudTitle',
-		);
-
-		new Setting(containerEl).setName('Automatic sync').setHeading();
-		this.addToggleRow(
-			containerEl,
-			'Enable automatic sync',
-			AUTO_SYNC_DESC,
-			'autoSyncEnabled',
-		);
-		this.addDropdownRow(
-			containerEl,
-			'Sync interval',
-			'How often the background sync checks Plaud for new and changed recordings. Minimum 15 minutes.',
-			'autoSyncIntervalMinutes',
-			{
-				'15': 'Every 15 minutes',
-				'30': 'Every 30 minutes',
-				'60': 'Every hour',
-				'120': 'Every 2 hours',
-				'240': 'Every 4 hours',
-				'480': 'Every 8 hours',
-				'1440': 'Once a day',
-			},
-		);
-
-		new Setting(containerEl).setName('Recording sources').setHeading();
-		this.addToggleRow(
-			containerEl,
-			'Only import from selected sources',
-			RECORDING_SOURCES_DESC,
-			'sourceFilterEnabled',
-		);
-		this.renderRecordingSourcesControl(
-			this.makeSetting(
-				containerEl,
-				'Sources',
-				RECORDING_SOURCES_CONTROL_DESC,
-			),
-		);
-
-		new Setting(containerEl).setName('Transcript rendering').setHeading();
-		this.addDropdownRow(
-			containerEl,
-			TRANSCRIPT_PLACEMENT_NAME,
-			TRANSCRIPT_PLACEMENT_DESC,
-			'transcriptPlacement',
-			TRANSCRIPT_PLACEMENT_OPTIONS,
-		);
-		this.addToggleRow(
-			containerEl,
-			'Fold transcript by default',
-			FOLD_TRANSCRIPT_DESC,
-			'foldTranscript',
-		);
-		this.addDropdownRow(
-			containerEl,
-			'Transcript heading level',
-			TRANSCRIPT_HEADING_LEVEL_DESC,
-			'transcriptHeaderLevel',
-			{
-				'1': 'H1',
-				'2': 'H2',
-				'3': 'H3',
-				'4': 'H4',
-				'5': 'H5',
-				'6': 'H6',
-			},
-		);
-
-		new Setting(containerEl).setName('Debug').setHeading();
-		this.addToggleRow(
-			containerEl,
-			'Debug logging',
-			"Capture raw API requests, responses, and parsed results into an in-memory buffer and mirror them to the developer console (Ctrl+Shift+I). Authentication headers are NEVER captured. Payloads may contain transcript text, speaker names, and recording metadata — only enable when troubleshooting. Use the 'Plaud Importer: Debug: copy debug log to clipboard' command to export the session.",
-			'debug',
-		);
-
-		this.renderFooter(new Setting(containerEl));
-	}
-
-	// Shared control bodies. Each adds the row's control(s) to a Setting whose
-	// name/desc the caller has already set, so the declarative render callbacks
-	// (1.13+) and the imperative display() fallback (1.12) produce identical UI.
-	// These touch only pre-1.12 Obsidian APIs.
+	// Control bodies for the render callbacks. Each adds the row's control(s) to
+	// a Setting whose name and description Obsidian has already set.
 	private renderTokenControl(setting: Setting): void {
 		// Method-agnostic connection status lives on the token row, not under a
 		// specific sign-in method, since a token can be stored by either flow.
@@ -863,15 +568,8 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 			// wrong credential. Reports the measured lifetime (issue #78)
 			// instead of just "a token is stored". A stored-but-expired token
 			// must not read as "connected" or keep the ok styling.
-			const value = this.plugin.readStoredTokenValue();
-			const stored = value.length > 0;
-			const life = stored ? readTokenLifetime(value) : null;
-			// A linked secret that does not decode to a JWT with a numeric exp
-			// (garbage, or the neighboring profile JWT) must not read as
-			// connected either: the picker links arbitrary ids, so this state
-			// is reachable.
-			const unreadable = stored && life === null;
-			const expired = life !== null && life.remainingMs <= 0;
+			const { value, stored, life, unreadable, expired, connected } =
+				this.readConnection();
 			const desc = describeTokenLifetime(life);
 			statusEl.setText(
 				!stored
@@ -894,7 +592,6 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 					? `Signed in with ${methodLabel}.`
 					: '',
 			);
-			const connected = stored && !expired && !unreadable;
 			const canRenew = this.plugin.canRenewCredential(value);
 			// Three states, not two. Folding "renewal stopped after a failure"
 			// into "this sign-in cannot renew" describes the wrong cause and
@@ -919,6 +616,8 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 			this.signinRefresh?.();
 			this.tokenRefresh?.();
 			this.versionRefresh?.();
+			// Redraws the Account and sign-in entry's value and status.
+			this.update();
 		};
 		setting.addComponent((el) => {
 			// Rebuild the picker so it re-reads the secret list and reflects the
@@ -957,6 +656,7 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 						this.plugin.reconcileSessionExpiryWarning();
 						this.plugin.reconcileSessionRefresh();
 						refreshStatus();
+						this.update();
 					});
 			this.tokenRefresh = () => {
 				el.empty();
@@ -967,11 +667,81 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 		refreshStatus();
 	}
 
+	// The linked credential's state, decoded on demand. Shared by the token
+	// row's status and the Account and sign-in entry, so they always agree.
+	private readConnection() {
+		const value = this.plugin.readStoredTokenValue();
+		const stored = value.length > 0;
+		const life = stored ? readTokenLifetime(value) : null;
+		// A linked secret that does not decode to a JWT with a numeric exp
+		// (garbage, or the neighboring profile JWT) must not read as connected
+		// either: the picker links arbitrary ids, so this state is reachable.
+		const unreadable = stored && life === null;
+		const expired = life !== null && life.remainingMs <= 0;
+		const connected = stored && !expired && !unreadable;
+		return { value, stored, life, unreadable, expired, connected };
+	}
+
 	private renderSignInIntro(setting: Setting): void {
-		setting.descEl.createEl('p', {
-			cls: 'plaud-importer-signin-note',
-			text: SIGN_IN_NOTE,
+		this.renderReference(setting, {
+			summary: 'About sign-in',
+			intro: SIGN_IN_NOTE,
 		});
+	}
+
+	// A collapsed block under a row's description, closed by default, so the
+	// row itself stays short and the detail is one click away.
+	private createReferenceBlock(
+		setting: Setting,
+		summary: string,
+	): HTMLElement {
+		const details = setting.descEl.createEl('details', {
+			cls: 'plaud-importer-reference',
+		});
+		details.createEl('summary', { text: summary });
+		return details;
+	}
+
+	// Fills a reference block: the long explanation, then an optional token
+	// table and examples, then a footnote.
+	private renderReference(
+		setting: Setting,
+		ref: {
+			summary?: string;
+			intro: string;
+			tokensHeading?: string;
+			tokens?: ReadonlyArray<readonly [string, string]>;
+			examplesHeading?: string;
+			examples?: ReadonlyArray<readonly [string, string]>;
+			footnote?: string;
+		},
+	): void {
+		const docEl = this.createReferenceBlock(
+			setting,
+			ref.summary ?? 'How it works',
+		);
+		docEl.createEl('p', { text: ref.intro });
+		if (ref.tokens !== undefined) {
+			docEl.createDiv({ text: ref.tokensHeading ?? '' });
+			const tokenList = docEl.createEl('ul');
+			for (const [token, meaning] of ref.tokens) {
+				const item = tokenList.createEl('li');
+				item.createEl('code', { text: token });
+				item.createSpan({ text: ` ${meaning}` });
+			}
+		}
+		if (ref.examples !== undefined) {
+			docEl.createDiv({ text: ref.examplesHeading ?? '' });
+			const exampleList = docEl.createEl('ul');
+			for (const [template, result] of ref.examples) {
+				const item = exampleList.createEl('li');
+				item.createEl('code', { text: template });
+				item.createSpan({ text: ` → ${result}` });
+			}
+		}
+		if (ref.footnote !== undefined) {
+			docEl.createEl('p', { text: ref.footnote });
+		}
 	}
 
 	private renderSigninControl(setting: Setting): void {
@@ -1027,9 +797,10 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 	private renderBrowserSignInControl(setting: Setting): void {
 		// Buttons sit below the description, side by side. See styles.css.
 		setting.settingEl.addClass('plaud-importer-browser-signin');
-		const steps = setting.descEl.createEl('ol', {
-			cls: 'plaud-importer-browser-steps',
-		});
+		const steps = this.createReferenceBlock(setting, 'Steps').createEl(
+			'ol',
+			{ cls: 'plaud-importer-browser-steps' },
+		);
 		// Built from a variable array so the steps can name the buttons and
 		// "Plaud" plainly; the sentence-case lint only inspects string literals
 		// written directly at a createEl/setText call, not array contents.
@@ -1114,8 +885,7 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 	// Recording-source filter control (issue #110): a "Load devices" action, a
 	// status line, then a checkbox per device plus the non-device bucket. A ticked
 	// box means "import from this source"; unticking a device adds its serial to
-	// the blocklist. Rendered once and shared by both the imperative display() and
-	// the declarative getSettingDefinitions() paths.
+	// the blocklist.
 	private renderRecordingSourcesControl(setting: Setting): void {
 		setting.settingEl.addClass('plaud-importer-stacked-row');
 
@@ -1317,10 +1087,7 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 			cls: 'plaud-importer-clear-status',
 		});
 		setting.addButton((btn) => {
-			// Warning styling via Obsidian's button class directly: setWarning()
-			// is deprecated and its replacement setDestructive() is @since 1.13.0,
-			// above this plugin's minAppVersion, so neither method can be used.
-			btn.buttonEl.addClass('mod-warning');
+			btn.setDestructive();
 			btn.setButtonText('Clear sign-in').onClick(async () => {
 				btn.setDisabled(true);
 				resultEl.setText('Clearing…');
@@ -1484,30 +1251,20 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 	// Renders the subfolder-template row: appends the token reference (a list,
 	// not a cramped one-line desc) into the description, then adds insert-token
 	// buttons, the text control bound to subfolderTemplate, and a live preview.
-	// Shared by the declarative path (via the item's render callback) and the
-	// imperative display() fallback, so both Obsidian versions show the identical
-	// documentation. Building the DOM fresh on each call avoids any
-	// DocumentFragment-reuse pitfalls.
+	// Building the DOM fresh on each call avoids any DocumentFragment-reuse
+	// pitfalls.
 	private renderSubfolderTemplateControl(setting: Setting): void {
 		// Stack the row: the token/example lists read full-width on top, the text
 		// field full-width below, rather than crammed into a narrow left column.
 		setting.settingEl.addClass('plaud-importer-stacked-row');
-		const docEl = setting.descEl.createDiv();
-		docEl.createDiv({ text: SUBFOLDER_TEMPLATE_TOKENS_HEADING });
-		const tokenList = docEl.createEl('ul');
-		for (const [token, meaning] of SUBFOLDER_TEMPLATE_TOKENS) {
-			const item = tokenList.createEl('li');
-			item.createEl('code', { text: token });
-			item.createSpan({ text: ` ${meaning}` });
-		}
-		docEl.createDiv({ text: SUBFOLDER_TEMPLATE_EXAMPLES_HEADING });
-		const exampleList = docEl.createEl('ul');
-		for (const [template, result] of SUBFOLDER_TEMPLATE_EXAMPLES) {
-			const item = exampleList.createEl('li');
-			item.createEl('code', { text: template });
-			item.createSpan({ text: ` → ${result}` });
-		}
-		docEl.createDiv({ text: SUBFOLDER_TEMPLATE_FOOTNOTE });
+		this.renderReference(setting, {
+			intro: SUBFOLDER_TEMPLATE_INTRO,
+			tokensHeading: SUBFOLDER_TEMPLATE_TOKENS_HEADING,
+			tokens: SUBFOLDER_TEMPLATE_TOKENS,
+			examplesHeading: SUBFOLDER_TEMPLATE_EXAMPLES_HEADING,
+			examples: SUBFOLDER_TEMPLATE_EXAMPLES,
+			footnote: SUBFOLDER_TEMPLATE_FOOTNOTE,
+		});
 
 		// field is captured so an insert-token button can edit the visible field,
 		// not just the saved value; updatePreview is assigned after the preview DOM
@@ -1590,22 +1347,14 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 	// the preview is the only feedback needed.
 	private renderDatetimeTemplateControl(setting: Setting): void {
 		setting.settingEl.addClass('plaud-importer-stacked-row');
-		const docEl = setting.descEl.createDiv();
-		docEl.createDiv({ text: DATETIME_TEMPLATE_TOKENS_HEADING });
-		const tokenList = docEl.createEl('ul');
-		for (const [token, meaning] of DATETIME_TEMPLATE_TOKENS) {
-			const item = tokenList.createEl('li');
-			item.createEl('code', { text: token });
-			item.createSpan({ text: ` ${meaning}` });
-		}
-		docEl.createDiv({ text: DATETIME_TEMPLATE_EXAMPLES_HEADING });
-		const exampleList = docEl.createEl('ul');
-		for (const [template, result] of DATETIME_TEMPLATE_EXAMPLES) {
-			const item = exampleList.createEl('li');
-			item.createEl('code', { text: template });
-			item.createSpan({ text: ` → ${result}` });
-		}
-		docEl.createDiv({ text: DATETIME_TEMPLATE_FOOTNOTE });
+		this.renderReference(setting, {
+			intro: DATETIME_TEMPLATE_INTRO,
+			tokensHeading: DATETIME_TEMPLATE_TOKENS_HEADING,
+			tokens: DATETIME_TEMPLATE_TOKENS,
+			examplesHeading: DATETIME_TEMPLATE_EXAMPLES_HEADING,
+			examples: DATETIME_TEMPLATE_EXAMPLES,
+			footnote: DATETIME_TEMPLATE_FOOTNOTE,
+		});
 
 		let field: TextComponent | null = null;
 		let updatePreview: (template: string) => void = () => {};
@@ -1687,22 +1436,14 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 	// settings.customFrontmatter rather than through applyControlChange.
 	private renderCustomFrontmatterControl(setting: Setting): void {
 		setting.settingEl.addClass('plaud-importer-stacked-row');
-		const docEl = setting.descEl.createDiv();
-		docEl.createDiv({ text: CUSTOM_FRONTMATTER_TOKENS_HEADING });
-		const tokenList = docEl.createEl('ul');
-		for (const [token, meaning] of CUSTOM_FRONTMATTER_TOKENS) {
-			const item = tokenList.createEl('li');
-			item.createEl('code', { text: token });
-			item.createSpan({ text: ` ${meaning}` });
-		}
-		docEl.createDiv({ text: CUSTOM_FRONTMATTER_EXAMPLES_HEADING });
-		const exampleList = docEl.createEl('ul');
-		for (const [template, result] of CUSTOM_FRONTMATTER_EXAMPLES) {
-			const item = exampleList.createEl('li');
-			item.createEl('code', { text: template });
-			item.createSpan({ text: ` → ${result}` });
-		}
-		docEl.createDiv({ text: CUSTOM_FRONTMATTER_FOOTNOTE });
+		this.renderReference(setting, {
+			intro: CUSTOM_FRONTMATTER_INTRO,
+			tokensHeading: CUSTOM_FRONTMATTER_TOKENS_HEADING,
+			tokens: CUSTOM_FRONTMATTER_TOKENS,
+			examplesHeading: CUSTOM_FRONTMATTER_EXAMPLES_HEADING,
+			examples: CUSTOM_FRONTMATTER_EXAMPLES,
+			footnote: CUSTOM_FRONTMATTER_FOOTNOTE,
+		});
 
 		// Working copy of the rows, persisted to settings on every edit. A mutable
 		// shape (the stored CustomFrontmatterRow is readonly) so an in-place field
@@ -1892,26 +1633,17 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 	// so they read clearly) into the description, then a text control bound to
 	// noteNameTemplate, then ISO/US/EU preset buttons that fill the field and
 	// persist in one click. Stacked full-width (see the CSS class) so the doc block
-	// and controls are not squeezed into narrow columns. Shared by the declarative
-	// path and the imperative display() fallback so both show identical docs.
+	// and controls are not squeezed into narrow columns.
 	private renderNoteNameTemplateControl(setting: Setting): void {
 		setting.settingEl.addClass('plaud-importer-stacked-row');
-		const docEl = setting.descEl.createDiv();
-		docEl.createDiv({ text: NOTE_NAME_TEMPLATE_TOKENS_HEADING });
-		const tokenList = docEl.createEl('ul');
-		for (const [token, meaning] of NOTE_NAME_TEMPLATE_TOKENS) {
-			const item = tokenList.createEl('li');
-			item.createEl('code', { text: token });
-			item.createSpan({ text: ` ${meaning}` });
-		}
-		docEl.createDiv({ text: NOTE_NAME_TEMPLATE_EXAMPLES_HEADING });
-		const exampleList = docEl.createEl('ul');
-		for (const [template, result] of NOTE_NAME_TEMPLATE_EXAMPLES) {
-			const item = exampleList.createEl('li');
-			item.createEl('code', { text: template });
-			item.createSpan({ text: ` → ${result}` });
-		}
-		docEl.createDiv({ text: NOTE_NAME_TEMPLATE_FOOTNOTE });
+		this.renderReference(setting, {
+			intro: NOTE_NAME_TEMPLATE_INTRO,
+			tokensHeading: NOTE_NAME_TEMPLATE_TOKENS_HEADING,
+			tokens: NOTE_NAME_TEMPLATE_TOKENS,
+			examplesHeading: NOTE_NAME_TEMPLATE_EXAMPLES_HEADING,
+			examples: NOTE_NAME_TEMPLATE_EXAMPLES,
+			footnote: NOTE_NAME_TEMPLATE_FOOTNOTE,
+		});
 
 		// field is captured so insert-token and preset buttons can edit the visible
 		// field, not just the saved value; updatePreview is assigned after the
@@ -2008,20 +1740,8 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 		updatePreview(text.getValue());
 	}
 
-	// Builds a Setting with name/desc set. Desc passes as an argument rather
-	// than a setDesc() string literal so the sentence-case lint (which would
-	// otherwise mangle proper nouns like "Plaud" and "EU") sees the same
-	// param-bound form the declarative desc fields already use.
-	private makeSetting(
-		containerEl: HTMLElement,
-		name: string,
-		desc: string,
-	): Setting {
-		return new Setting(containerEl).setName(name).setDesc(desc);
-	}
-
 	/**
-	 * The "Show trashed recordings" toggle, shared by both render paths. Plaud
+	 * The "Show trashed recordings" toggle. Plaud
 	 * 4.0 lists active recordings only, so the row is hidden there; the version
 	 * row's refresh re-runs this check when the version changes.
 	 */
@@ -2040,71 +1760,6 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 			setting.settingEl.toggle(!this.plugin.usesV4Portal());
 		};
 		this.trashRowRefresh();
-	}
-
-	// Imperative row helpers used only by display(). Each binds to the plugin's
-	// settings through the same applyControlChange() the declarative path uses,
-	// so coercion and side effects stay in one place.
-	private addToggleRow(
-		containerEl: HTMLElement,
-		name: string,
-		desc: string,
-		key: string,
-	): void {
-		new Setting(containerEl)
-			.setName(name)
-			.setDesc(desc)
-			.addToggle((toggle) =>
-				toggle
-					.setValue(this.readSettingBool(key))
-					.onChange(async (value) => {
-						await this.applyControlChange(key, value);
-					}),
-			);
-	}
-
-	private addTextRow(
-		containerEl: HTMLElement,
-		name: string,
-		desc: string,
-		key: string,
-		placeholder: string,
-	): void {
-		new Setting(containerEl)
-			.setName(name)
-			.setDesc(desc)
-			.addText((text) =>
-				text
-					.setPlaceholder(placeholder)
-					.setValue(this.readSettingString(key))
-					.onChange(async (value) => {
-						await this.applyControlChange(key, value);
-					}),
-			);
-	}
-
-	private addDropdownRow(
-		containerEl: HTMLElement,
-		name: string,
-		desc: string,
-		key: string,
-		options: Record<string, string>,
-	): void {
-		new Setting(containerEl)
-			.setName(name)
-			.setDesc(desc)
-			.addDropdown((dropdown) => {
-				for (const [value, label] of Object.entries(options)) {
-					dropdown.addOption(value, label);
-				}
-				// The <select> gets no accessible name from the row's text.
-				dropdown.selectEl.setAttribute('aria-label', name);
-				dropdown
-					.setValue(this.readSettingString(key))
-					.onChange(async (value) => {
-						await this.applyControlChange(key, value);
-					});
-			});
 	}
 
 	// Reads a settings value as a boolean for toggle rows.
@@ -2139,7 +1794,7 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 		return [
 			{
 				name: 'Plaud token',
-				desc: "Your stored Plaud token. The status below shows whether you are connected. The value stays in Obsidian's secret storage, never in data.json.",
+				desc: CONNECTION_DESC,
 				// SecretComponent needs an App instance and is added via
 				// Setting#addComponent, so it lives in a render callback rather
 				// than a declarative control.
@@ -2147,454 +1802,573 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 				render: (setting: Setting) => this.renderTokenControl(setting),
 			},
 			{
-				type: 'group',
-				heading: 'Sign in',
+				type: 'page',
+				name: 'Account and sign-in',
+				desc: 'Sign in, test the connection, and the Plaud version and region.',
+				displayValue: () => {
+					const { stored, connected } = this.readConnection();
+					return connected
+						? 'Signed in'
+						: stored
+							? 'Sign in again'
+							: 'Not signed in';
+				},
+				status: () =>
+					this.readConnection().connected ? null : 'warning',
 				items: [
 					{
-						name: '',
-						searchable: false,
-						render: (setting: Setting) =>
-							this.renderSignInIntro(setting),
-					},
-					{
-						name: 'Sign in with email',
-						desc: 'Best for email and password logins. Click Sign in, log in to Plaud in the window that opens, and your token is saved automatically. Google and Apple logins do not work in this window; use the option below for those.',
-						aliases: ['login', 'log in', 'password', 'token'],
-						render: (setting: Setting) =>
-							this.renderSigninControl(setting),
-					},
-					{
-						name: 'Sign in with Google or Apple',
-						desc: 'For Google and Apple logins, which only work in a real browser. The first time needs a one-time bookmark setup. After that, sign in to Plaud in your normal browser and send the token back with the steps below.',
-						aliases: [
-							'login',
-							'log in',
-							'browser',
-							'bookmark',
-							'bookmarklet',
-							'token',
-						],
-						render: (setting: Setting) =>
-							this.renderBrowserSignInControl(setting),
-					},
-					{
-						name: 'Test connection',
-						desc: 'Check that your stored token can reach Plaud. Use this after signing in, or any time imports start failing, to see whether you need to sign in again.',
-						aliases: ['check', 'verify', 'token', 'connected'],
-						render: (setting: Setting) =>
-							this.renderTestControl(setting),
-					},
-					{
-						name: 'Clear sign-in',
-						desc: CLEAR_SIGN_IN_DESC,
-						aliases: [
-							'sign out',
-							'log out',
-							'logout',
-							'reset',
-							'forget token',
-						],
-						render: (setting: Setting) =>
-							this.renderClearSignInControl(setting),
-					},
-					{
-						name: 'Plaud version',
-						desc: PLAUD_VERSION_DESC,
-						aliases: [
-							'plaud 3.0',
-							'plaud 4.0',
-							'platform',
-							'auto detect',
-						],
-						render: (setting: Setting) =>
-							this.renderPlaudVersionControl(setting),
-					},
-					{
-						name: 'Sign-in portal',
-						desc: 'The Plaud portal the sign-in window opens. Defaults to web.plaud.ai, the main Plaud web app. Point it at your regional portal if you use a different one, and the token, workspace, and API region are all detected from wherever you sign in.',
-						aliases: ['portal', 'web.plaud.ai', 'region', 'url'],
-						render: (setting: Setting) =>
-							this.renderPortalControl(setting),
-					},
-					{
-						name: 'API region',
-						desc: 'Plaud API host this vault uses (an https plaud.ai or theplaud.com domain). Detected on sign-in; override it here only if a specific regional host is needed.',
-						aliases: ['region', 'host', 'server', 'api host'],
-						render: (setting: Setting) =>
-							this.renderRegionControl(setting),
-					},
-				],
-			},
-			{
-				type: 'group',
-				heading: 'Output',
-				items: [
-					{
-						name: 'Output folder',
-						desc: 'Folder inside your vault where imported notes are written.',
-						control: {
-							type: 'text',
-							key: 'outputFolder',
-							placeholder: 'Plaud',
-						},
-					},
-					{
-						name: 'Subfolder template',
-						desc: SUBFOLDER_TEMPLATE_INTRO,
-						// Rendered imperatively so the token reference (a list,
-						// not a one-line string) appears in the description.
-						aliases: ['folder', 'date folder', 'year', 'month'],
-						render: (setting: Setting) =>
-							this.renderSubfolderTemplateControl(setting),
-					},
-					{
-						name: 'Note name template',
-						desc: NOTE_NAME_TEMPLATE_INTRO,
-						// Rendered imperatively for the token + examples lists plus
-						// the preset buttons.
-						aliases: [
-							'file name',
-							'filename',
-							'title',
-							'note title',
-						],
-						render: (setting: Setting) =>
-							this.renderNoteNameTemplateControl(setting),
-					},
-					{
-						name: 'Datetime property',
-						desc: DATETIME_TEMPLATE_INTRO,
-						// Rendered imperatively for the token + examples lists, like
-						// the two template rows above.
-						aliases: [
-							'date',
-							'time',
-							'timestamp',
-							'moment',
-							'frontmatter',
-						],
-						render: (setting: Setting) =>
-							this.renderDatetimeTemplateControl(setting),
-					},
-					{
-						name: 'Fallback time zone',
-						desc: FALLBACK_TIMEZONE_INTRO,
-						// Rendered imperatively for the live offset preview, like the
-						// datetime row above.
-						aliases: ['timezone', 'time zone', 'utc', 'offset'],
-						render: (setting: Setting) =>
-							this.renderFallbackTimezoneControl(setting),
-					},
-					{
-						name: 'Extra frontmatter',
-						desc: CUSTOM_FRONTMATTER_INTRO,
-						// Rendered imperatively for the token/example lists and the
-						// dynamic key/value/preserve rowset.
-						aliases: [
-							'custom frontmatter',
-							'properties',
-							'yaml',
-							'metadata',
-						],
-						render: (setting: Setting) =>
-							this.renderCustomFrontmatterControl(setting),
-					},
-					{
-						name: 'Preserve unknown frontmatter on re-import',
-						desc: PRESERVE_UNKNOWN_FRONTMATTER_DESC,
-						control: {
-							type: 'toggle',
-							key: 'preserveUnknownFrontmatter',
-						},
-					},
-					{
-						name: 'Forbidden character replacement',
-						desc: FORBIDDEN_CHAR_REPLACEMENT_DESC,
-						control: {
-							type: 'text',
-							key: 'forbiddenCharReplacement',
-							placeholder: '-',
-						},
-					},
-				],
-			},
-			{
-				type: 'group',
-				heading: 'Default artifact selection',
-				items: [
-					{
-						name: 'Transcript',
-						desc: "Checked by default in import actions. You can override in 'review artifacts first'.",
-						control: { type: 'toggle', key: 'includeTranscript' },
-					},
-					{
-						name: 'Summary',
-						desc: "Checked by default in import actions. You can override in 'review artifacts first'.",
-						control: {
-							type: 'toggle',
-							key: 'defaultIncludeSummary',
-						},
-					},
-					{
-						name: 'Attachments',
-						desc: 'Checked by default in import actions when attachments are available.',
-						control: {
-							type: 'toggle',
-							key: 'defaultIncludeAttachments',
-						},
-					},
-					{
-						name: 'Mindmap',
-						desc: 'Checked by default in import actions when a mindmap artifact is available.',
-						control: {
-							type: 'toggle',
-							key: 'defaultIncludeMindmap',
-						},
-					},
-					{
-						name: 'Card',
-						desc: 'Checked by default in import actions when a card artifact is available.',
-						control: { type: 'toggle', key: 'defaultIncludeCard' },
-					},
-					{
-						name: 'Screenshots',
-						desc: 'Checked by default in import actions when a recording has screenshots you captured during it.',
-						control: {
-							type: 'toggle',
-							key: 'defaultIncludeScreenshots',
-						},
-					},
-					{
-						name: 'Audio',
-						desc: 'Off by default. Downloads the original recording audio (about 15 MB per hour) for every recording you import, which can grow your vault by gigabytes and slow Obsidian Sync and backups. Leave off unless you want the audio in your vault.',
-						control: { type: 'toggle', key: 'defaultIncludeAudio' },
-					},
-				],
-			},
-			{
-				type: 'group',
-				heading: 'Appearance',
-				items: [
-					{
-						name: 'Show ribbon icon',
-						desc: "Display the plaud importer icon in Obsidian's left rail. Turn off if you prefer to launch imports only from the command palette.",
-						control: { type: 'toggle', key: 'showRibbonIcon' },
-					},
-					{
-						name: 'Ribbon icon',
-						desc: "Which icon to display in the left rail. Only applies when 'show ribbon icon' is on.",
-						visible: () => this.plugin.settings.showRibbonIcon,
-						aliases: ['icon', 'left rail', 'ribbon'],
-						render: (setting: Setting) =>
-							this.renderRibbonControl(setting),
-					},
-				],
-			},
-			{
-				type: 'group',
-				heading: 'Tags',
-				items: [
-					{
-						name: 'Tag mode',
-						desc: "Which Plaud tag sources land in the note's tags frontmatter. Plaud tags are the ones you set on a recording in the Plaud app; AI keywords are Plaud's per-recording topic guesses, which can flood the tag pane.",
-						control: {
-							type: 'dropdown',
-							key: 'tagMode',
-							options: {
-								none: 'No tags',
-								custom: 'Custom tags only',
-								plaud: 'Plaud tags (no AI keywords)',
-								all: 'All tags',
+						type: 'group',
+						heading: 'Sign in',
+						items: [
+							{
+								name: '',
+								searchable: false,
+								render: (setting: Setting) =>
+									this.renderSignInIntro(setting),
 							},
-						},
-					},
-					{
-						name: 'Custom tags',
-						desc: "Comma-separated tags added to every imported note, except in 'no tags' mode.",
-						visible: () => this.plugin.settings.tagMode !== 'none',
-						control: {
-							type: 'text',
-							key: 'customTags',
-							placeholder: 'plaud-meeting',
-						},
-					},
-					{
-						name: 'Keep AI keywords as note property',
-						desc: AI_KEYWORDS_PROPERTY_DESC,
-						// 'all' already puts AI keywords in tags (buildNoteTags).
-						visible: () => this.plugin.settings.tagMode !== 'all',
-						control: {
-							type: 'toggle',
-							key: 'aiKeywordsAsProperty',
-						},
-					},
-				],
-			},
-			{
-				type: 'group',
-				heading: 'Import dialog',
-				items: [
-					{
-						name: DUPLICATE_HANDLING_NAME,
-						desc: DUPLICATE_HANDLING_DESC,
-						control: {
-							type: 'dropdown',
-							key: 'onDuplicate',
-							options: {
-								skip: 'Skip',
-								overwrite: 'Overwrite',
-								prompt: 'Ask each time',
+							{
+								name: 'Sign in with email',
+								desc: SIGN_IN_EMAIL_DESC,
+								aliases: [
+									'login',
+									'log in',
+									'password',
+									'token',
+								],
+								render: (setting: Setting) =>
+									this.renderSigninControl(setting),
 							},
-						},
-					},
-					{
-						name: 'Auto-close summary',
-						desc: 'Close the import window automatically after a fully successful import. A run with any failure keeps the window open so the errors stay visible. Clicking inside the window cancels the countdown.',
-						control: { type: 'toggle', key: 'autoCloseSummary' },
-					},
-					{
-						name: 'Auto-close delay',
-						desc: 'Seconds to wait before the summary closes itself. Only applies when auto-close is on.',
-						visible: () => this.plugin.settings.autoCloseSummary,
-						control: {
-							type: 'text',
-							key: 'autoCloseSummarySeconds',
-							placeholder: '20',
-						},
-					},
-					{
-						name: 'Write placeholder for unprocessed recordings',
-						desc: 'When Plaud has a recording but reports no transcript or summary for it yet (a Plaud-side issue, not a plugin error), write a placeholder note with the recording ID and a link back to Plaud instead of recording a failure. A later successful import replaces the placeholder automatically. Turn off to keep such recordings as plain failures with no file written.',
-						control: {
-							type: 'toggle',
-							key: 'writePlaceholderForUnprocessed',
-						},
-					},
-					{
-						name: 'Show trashed recordings',
-						desc: 'Include recordings that are in your Plaud trash in the import list. Off by default, matching the Plaud app, which hides trash. Trashed recordings are usually short accidental clips with no transcript. Turn on to import something you trashed in Plaud but still want in your vault.',
-						// The renderer applies `visible` after render callbacks run,
-						// so it must agree with renderTrashedToggle's own check.
-						visible: () => !this.plugin.usesV4Portal(),
-						render: (setting: Setting) =>
-							this.renderTrashedToggle(setting),
-					},
-					{
-						name: 'Update the recording title on rename',
-						desc: "Off by default. When on, renaming an imported recording (with the Rename recording command or by renaming the note in the file explorer) also updates that recording's title in Plaud to match the new note name, including any date prefix. This is the only change the plugin writes back to Plaud. When off, the Rename recording command asks each time whether to update Plaud, and a file-explorer rename stays local.",
-						control: {
-							type: 'toggle',
-							key: 'autoUpdatePlaudTitle',
-						},
-					},
-				],
-			},
-			{
-				type: 'group',
-				heading: 'Automatic sync',
-				items: [
-					{
-						name: 'Enable automatic sync',
-						desc: AUTO_SYNC_DESC,
-						control: { type: 'toggle', key: 'autoSyncEnabled' },
-					},
-					{
-						name: 'Sync interval',
-						desc: 'How often the background sync checks Plaud for new and changed recordings. Minimum 15 minutes.',
-						visible: () => this.plugin.settings.autoSyncEnabled,
-						control: {
-							type: 'dropdown',
-							key: 'autoSyncIntervalMinutes',
-							options: {
-								'15': 'Every 15 minutes',
-								'30': 'Every 30 minutes',
-								'60': 'Every hour',
-								'120': 'Every 2 hours',
-								'240': 'Every 4 hours',
-								'480': 'Every 8 hours',
-								'1440': 'Once a day',
+							{
+								name: 'Sign in with Google or Apple',
+								desc: SIGN_IN_BROWSER_DESC,
+								aliases: [
+									'login',
+									'log in',
+									'browser',
+									'bookmark',
+									'bookmarklet',
+									'token',
+								],
+								render: (setting: Setting) =>
+									this.renderBrowserSignInControl(setting),
 							},
-						},
-					},
-				],
-			},
-			{
-				type: 'group',
-				heading: 'Recording sources',
-				items: [
-					{
-						name: 'Only import from selected sources',
-						desc: RECORDING_SOURCES_DESC,
-						control: {
-							type: 'toggle',
-							key: 'sourceFilterEnabled',
-						},
-					},
-					{
-						name: 'Sources',
-						desc: RECORDING_SOURCES_CONTROL_DESC,
-						// Dynamic checkbox list backed by a network device fetch, so
-						// it is rendered imperatively. Shown even while the filter is
-						// off, so devices can be excluded before the filter goes on;
-						// otherwise a sync could import them in between.
-						aliases: [
-							'devices',
-							'device',
-							'notepin',
-							'filter',
-							'source',
+							{
+								name: 'Test connection',
+								desc: TEST_CONNECTION_DESC,
+								aliases: [
+									'check',
+									'verify',
+									'token',
+									'connected',
+								],
+								render: (setting: Setting) =>
+									this.renderTestControl(setting),
+							},
+							{
+								name: 'Clear sign-in',
+								desc: CLEAR_SIGN_IN_DESC,
+								aliases: [
+									'sign out',
+									'log out',
+									'logout',
+									'reset',
+									'forget token',
+								],
+								render: (setting: Setting) =>
+									this.renderClearSignInControl(setting),
+							},
 						],
-						render: (setting: Setting) =>
-							this.renderRecordingSourcesControl(setting),
-					},
-				],
-			},
-			{
-				type: 'group',
-				heading: 'Transcript rendering',
-				items: [
-					{
-						name: TRANSCRIPT_PLACEMENT_NAME,
-						desc: TRANSCRIPT_PLACEMENT_DESC,
-						control: {
-							type: 'dropdown',
-							key: 'transcriptPlacement',
-							options: TRANSCRIPT_PLACEMENT_OPTIONS,
-						},
 					},
 					{
-						name: 'Fold transcript by default',
-						desc: FOLD_TRANSCRIPT_DESC,
-						visible: () => !this.usesCalloutTranscript(),
-						control: { type: 'toggle', key: 'foldTranscript' },
-					},
-					{
-						name: 'Transcript heading level',
-						desc: TRANSCRIPT_HEADING_LEVEL_DESC,
-						visible: () => !this.usesCalloutTranscript(),
-						control: {
-							type: 'dropdown',
-							key: 'transcriptHeaderLevel',
-							options: {
-								'1': 'H1',
-								'2': 'H2',
-								'3': 'H3',
-								'4': 'H4',
-								'5': 'H5',
-								'6': 'H6',
+						type: 'group',
+						heading: 'Connection',
+						items: [
+							{
+								name: 'Plaud version',
+								desc: PLAUD_VERSION_DESC,
+								aliases: [
+									'plaud 3.0',
+									'plaud 4.0',
+									'platform',
+									'auto detect',
+								],
+								render: (setting: Setting) =>
+									this.renderPlaudVersionControl(setting),
 							},
-						},
+							{
+								name: 'Sign-in portal',
+								desc: SIGN_IN_PORTAL_DESC,
+								aliases: [
+									'portal',
+									'web.plaud.ai',
+									'region',
+									'url',
+								],
+								render: (setting: Setting) =>
+									this.renderPortalControl(setting),
+							},
+							{
+								name: 'API region',
+								desc: API_REGION_DESC,
+								aliases: [
+									'region',
+									'host',
+									'server',
+									'api host',
+								],
+								render: (setting: Setting) =>
+									this.renderRegionControl(setting),
+							},
+						],
 					},
 				],
 			},
 			{
-				type: 'group',
-				heading: 'Debug',
+				type: 'page',
+				name: 'Notes and files',
+				desc: 'Where notes go, how they are named, their properties and tags.',
+				displayValue: () => this.plugin.settings.outputFolder,
 				items: [
 					{
-						name: 'Debug logging',
-						desc: "Capture raw API requests, responses, and parsed results into an in-memory buffer and mirror them to the developer console (Ctrl+Shift+I). Authentication headers are NEVER captured. Payloads may contain transcript text, speaker names, and recording metadata — only enable when troubleshooting. Use the 'Plaud Importer: Debug: copy debug log to clipboard' command to export the session.",
-						control: { type: 'toggle', key: 'debug' },
+						type: 'group',
+						heading: 'Location and name',
+						items: [
+							{
+								name: 'Output folder',
+								desc: 'Folder for imported notes.',
+								control: {
+									type: 'text',
+									key: 'outputFolder',
+									placeholder: 'Plaud',
+								},
+							},
+							{
+								name: 'Subfolder template',
+								desc: SUBFOLDER_TEMPLATE_DESC,
+								aliases: [
+									'folder',
+									'date folder',
+									'year',
+									'month',
+								],
+								render: (setting: Setting) =>
+									this.renderSubfolderTemplateControl(
+										setting,
+									),
+							},
+							{
+								name: 'Note name template',
+								desc: NOTE_NAME_TEMPLATE_DESC,
+								aliases: [
+									'file name',
+									'filename',
+									'title',
+									'note title',
+								],
+								render: (setting: Setting) =>
+									this.renderNoteNameTemplateControl(setting),
+							},
+							{
+								name: 'Forbidden character replacement',
+								desc: FORBIDDEN_CHAR_REPLACEMENT_DESC,
+								control: {
+									type: 'text',
+									key: 'forbiddenCharReplacement',
+									placeholder: '-',
+								},
+							},
+						],
+					},
+					{
+						type: 'group',
+						heading: 'Properties',
+						items: [
+							{
+								name: 'Datetime property',
+								desc: DATETIME_TEMPLATE_DESC,
+								aliases: [
+									'date',
+									'time',
+									'timestamp',
+									'moment',
+									'frontmatter',
+								],
+								render: (setting: Setting) =>
+									this.renderDatetimeTemplateControl(setting),
+							},
+							{
+								name: 'Fallback time zone',
+								desc: FALLBACK_TIMEZONE_INTRO,
+								aliases: [
+									'timezone',
+									'time zone',
+									'utc',
+									'offset',
+								],
+								render: (setting: Setting) =>
+									this.renderFallbackTimezoneControl(setting),
+							},
+							{
+								name: 'Extra frontmatter',
+								desc: CUSTOM_FRONTMATTER_DESC,
+								aliases: [
+									'custom frontmatter',
+									'properties',
+									'yaml',
+									'metadata',
+								],
+								render: (setting: Setting) =>
+									this.renderCustomFrontmatterControl(
+										setting,
+									),
+							},
+							{
+								name: 'Preserve unknown frontmatter on re-import',
+								desc: PRESERVE_UNKNOWN_FRONTMATTER_DESC,
+								control: {
+									type: 'toggle',
+									key: 'preserveUnknownFrontmatter',
+								},
+							},
+						],
+					},
+					{
+						type: 'group',
+						heading: 'Tags',
+						items: [
+							{
+								name: 'Tag mode',
+								desc: TAG_MODE_DESC,
+								control: {
+									type: 'dropdown',
+									key: 'tagMode',
+									options: {
+										none: 'No tags',
+										custom: 'Custom tags only',
+										plaud: 'Plaud tags (no AI keywords)',
+										all: 'All tags',
+									},
+								},
+							},
+							{
+								name: 'Custom tags',
+								desc: 'Comma-separated tags added to every imported note.',
+								visible: () =>
+									this.plugin.settings.tagMode !== 'none',
+								control: {
+									type: 'text',
+									key: 'customTags',
+									placeholder: 'plaud-meeting',
+								},
+							},
+							{
+								name: 'Keep AI keywords as note property',
+								desc: AI_KEYWORDS_PROPERTY_DESC,
+								// 'all' already puts AI keywords in tags (buildNoteTags).
+								visible: () =>
+									this.plugin.settings.tagMode !== 'all',
+								control: {
+									type: 'toggle',
+									key: 'aiKeywordsAsProperty',
+								},
+							},
+						],
+					},
+				],
+			},
+			{
+				type: 'page',
+				name: 'What to import',
+				desc: 'What each import includes, the transcript layout, and which devices to import from.',
+				displayValue: () => {
+					const on = DEFAULT_CONTENT_KEYS.filter((key) =>
+						this.readSettingBool(key),
+					).length;
+					return `${on} of ${DEFAULT_CONTENT_KEYS.length} on`;
+				},
+				items: [
+					{
+						type: 'group',
+						heading: 'Included by default',
+						items: [
+							{
+								name: 'Transcript',
+								control: {
+									type: 'toggle',
+									key: 'includeTranscript',
+								},
+							},
+							{
+								name: 'Summary',
+								control: {
+									type: 'toggle',
+									key: 'defaultIncludeSummary',
+								},
+							},
+							{
+								name: 'Attachments',
+								control: {
+									type: 'toggle',
+									key: 'defaultIncludeAttachments',
+								},
+							},
+							{
+								name: 'Mindmap',
+								control: {
+									type: 'toggle',
+									key: 'defaultIncludeMindmap',
+								},
+							},
+							{
+								name: 'Card',
+								control: {
+									type: 'toggle',
+									key: 'defaultIncludeCard',
+								},
+							},
+							{
+								name: 'Screenshots',
+								desc: 'Screenshots you took during a recording.',
+								control: {
+									type: 'toggle',
+									key: 'defaultIncludeScreenshots',
+								},
+							},
+							{
+								name: 'Audio',
+								desc: 'Off by default. About 15 MB per hour of recording, which adds up in your vault, sync and backups.',
+								control: {
+									type: 'toggle',
+									key: 'defaultIncludeAudio',
+								},
+							},
+						],
+					},
+					{
+						type: 'group',
+						heading: 'Transcript format',
+						items: [
+							{
+								name: TRANSCRIPT_PLACEMENT_NAME,
+								desc: TRANSCRIPT_PLACEMENT_DESC,
+								control: {
+									type: 'dropdown',
+									key: 'transcriptPlacement',
+									options: TRANSCRIPT_PLACEMENT_OPTIONS,
+								},
+							},
+							{
+								name: 'Fold transcript by default',
+								desc: FOLD_TRANSCRIPT_DESC,
+								visible: () => !this.usesCalloutTranscript(),
+								control: {
+									type: 'toggle',
+									key: 'foldTranscript',
+								},
+							},
+							{
+								name: 'Transcript heading level',
+								desc: TRANSCRIPT_HEADING_LEVEL_DESC,
+								visible: () => !this.usesCalloutTranscript(),
+								control: {
+									type: 'dropdown',
+									key: 'transcriptHeaderLevel',
+									options: {
+										'1': 'H1',
+										'2': 'H2',
+										'3': 'H3',
+										'4': 'H4',
+										'5': 'H5',
+										'6': 'H6',
+									},
+								},
+							},
+						],
+					},
+					{
+						type: 'group',
+						heading: 'Recording sources',
+						items: [
+							{
+								name: 'Only import from selected sources',
+								desc: RECORDING_SOURCES_DESC,
+								control: {
+									type: 'toggle',
+									key: 'sourceFilterEnabled',
+								},
+							},
+							{
+								name: 'Sources',
+								desc: RECORDING_SOURCES_CONTROL_DESC,
+								// Dynamic checkbox list backed by a network device fetch, so
+								// it uses a render callback. Shown even while the filter is
+								// off, so devices can be excluded before the filter goes on;
+								// otherwise a sync could import them in between.
+								aliases: [
+									'devices',
+									'device',
+									'notepin',
+									'filter',
+									'source',
+								],
+								render: (setting: Setting) =>
+									this.renderRecordingSourcesControl(setting),
+							},
+						],
+					},
+				],
+			},
+			{
+				type: 'page',
+				name: 'Import and sync',
+				desc: 'The import window, automatic sync, and recording titles in Plaud.',
+				displayValue: () =>
+					this.plugin.settings.autoSyncEnabled
+						? (SYNC_INTERVAL_OPTIONS[
+								String(
+									this.plugin.settings
+										.autoSyncIntervalMinutes,
+								)
+							] ?? 'Sync on')
+						: 'Sync off',
+				items: [
+					{
+						type: 'group',
+						heading: 'Import window',
+						items: [
+							{
+								name: DUPLICATE_HANDLING_NAME,
+								desc: DUPLICATE_HANDLING_DESC,
+								control: {
+									type: 'dropdown',
+									key: 'onDuplicate',
+									options: {
+										skip: 'Skip',
+										overwrite: 'Overwrite',
+										prompt: 'Ask each time',
+									},
+								},
+							},
+							{
+								name: 'Auto-close summary',
+								desc: 'Close the import window after a run with no errors. Clicking in the window stops the countdown.',
+								control: {
+									type: 'toggle',
+									key: 'autoCloseSummary',
+								},
+							},
+							{
+								name: 'Auto-close delay',
+								desc: 'Seconds before the window closes.',
+								visible: () =>
+									this.plugin.settings.autoCloseSummary,
+								control: {
+									type: 'text',
+									key: 'autoCloseSummarySeconds',
+									placeholder: '20',
+								},
+							},
+							{
+								name: 'Write placeholder for unprocessed recordings',
+								desc: PLACEHOLDER_DESC,
+								control: {
+									type: 'toggle',
+									key: 'writePlaceholderForUnprocessed',
+								},
+							},
+							{
+								name: 'Show trashed recordings',
+								desc: SHOW_TRASHED_DESC,
+								// The renderer applies `visible` after render callbacks run,
+								// so it must agree with renderTrashedToggle's own check.
+								visible: () => !this.plugin.usesV4Portal(),
+								render: (setting: Setting) =>
+									this.renderTrashedToggle(setting),
+							},
+						],
+					},
+					{
+						type: 'group',
+						heading: 'Automatic sync',
+						items: [
+							{
+								name: 'Enable automatic sync',
+								desc: AUTO_SYNC_DESC,
+								aliases: [
+									'background',
+									'schedule',
+									'auto sync',
+								],
+								render: (setting: Setting) =>
+									this.renderAutoSyncToggle(setting),
+							},
+							{
+								name: 'Sync interval',
+								desc: 'How often to check Plaud for new and changed recordings.',
+								visible: () =>
+									this.plugin.settings.autoSyncEnabled,
+								control: {
+									type: 'dropdown',
+									key: 'autoSyncIntervalMinutes',
+									options: SYNC_INTERVAL_OPTIONS,
+								},
+							},
+						],
+					},
+					{
+						type: 'group',
+						heading: 'Recording titles',
+						items: [
+							{
+								name: 'Update the recording title on rename',
+								desc: UPDATE_TITLE_DESC,
+								control: {
+									type: 'toggle',
+									key: 'autoUpdatePlaudTitle',
+								},
+							},
+						],
+					},
+				],
+			},
+			{
+				type: 'page',
+				name: 'Ribbon and debugging',
+				desc: 'The ribbon button and debug logging.',
+				items: [
+					{
+						type: 'group',
+						heading: 'Ribbon',
+						items: [
+							{
+								name: 'Show ribbon icon',
+								desc: 'Show the import button in the left ribbon.',
+								control: {
+									type: 'toggle',
+									key: 'showRibbonIcon',
+								},
+							},
+							{
+								name: 'Ribbon icon',
+								desc: 'The icon on the ribbon button.',
+								visible: () =>
+									this.plugin.settings.showRibbonIcon,
+								aliases: ['icon', 'left rail', 'ribbon'],
+								render: (setting: Setting) =>
+									this.renderRibbonControl(setting),
+							},
+						],
+					},
+					{
+						type: 'group',
+						heading: 'Troubleshooting',
+						items: [
+							{
+								name: 'Debug logging',
+								desc: DEBUG_LOGGING_DESC,
+								control: { type: 'toggle', key: 'debug' },
+							},
+						],
 					},
 				],
 			},
@@ -2608,11 +2382,24 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 		];
 	}
 
+	// The automatic-sync toggle, with the overwrite details in a collapsed
+	// block. Rendered by hand only for that block; the change goes through
+	// applyControlChange like every other control.
+	private renderAutoSyncToggle(setting: Setting): void {
+		this.renderReference(setting, { intro: AUTO_SYNC_DETAIL });
+		setting.addToggle((toggle) =>
+			toggle
+				.setValue(this.readSettingBool('autoSyncEnabled'))
+				.onChange(async (value) => {
+					await this.applyControlChange('autoSyncEnabled', value);
+				}),
+		);
+	}
+
 	// Binds declarative control definitions to the plugin's own settings store so
 	// changes persist via saveSettings(). transcriptHeaderLevel is stored as a
 	// number but the dropdown deals in string option keys, so it is converted at
-	// the boundary. outputFolder snaps an empty value back to the "Plaud" default,
-	// matching the previous imperative onChange behavior.
+	// the boundary. outputFolder snaps an empty value back to the "Plaud" default.
 	getControlValue(key: string): unknown {
 		if (key === 'transcriptHeaderLevel') {
 			return String(this.plugin.settings.transcriptHeaderLevel);
@@ -2630,8 +2417,8 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 	}
 
 	// Coerces and persists a single settings change, then runs any side effect.
-	// Shared by the declarative setControlValue() (1.13+) and the imperative
-	// row helpers in display() (1.12), so neither path can drift on validation.
+	// Used by setControlValue() and by the render callbacks' own controls, so
+	// validation lives in one place.
 	private async applyControlChange(
 		key: string,
 		value: unknown,
@@ -2767,7 +2554,7 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 			this.refreshVisibility();
 		}
 
-		// Side effects that the imperative onChange handlers used to run inline.
+		// Side effects of particular settings.
 		if (key === 'forbiddenCharReplacement') {
 			// The note-name and subfolder previews render with this character.
 			for (const refresh of [...this.previewRefreshers]) {
@@ -2809,15 +2596,10 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 		return this.plugin.settings.transcriptPlacement === 'callout';
 	}
 
-	// Re-evaluates the `visible` predicates in getSettingDefinitions(). update()
-	// only exists from Obsidian 1.13, the first version that reads `visible`; the
-	// 1.12 display() path shows every row, so there is nothing to refresh there.
-	// requireApiVersion is the guard the marketplace scan recognises; it does not
-	// accept a `typeof this.update` check.
+	// Re-evaluates the `visible` predicates and the sub-page values in
+	// getSettingDefinitions().
 	private refreshVisibility(): void {
-		if (requireApiVersion('1.13.0')) {
-			this.update();
-		}
+		this.update();
 	}
 
 	// Renders the version + support links footer into a trailing settings row
