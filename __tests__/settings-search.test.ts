@@ -138,6 +138,7 @@ describe('settings search', () => {
 		['not-a-jwt', 'Sign in again', 'warning'],
 		[jwt(-3600), 'Sign in again', 'warning'],
 		[jwt(3600), 'Signed in', null],
+		[jwt(3600, 'WRT'), 'Sign in again', 'warning'],
 	])('shows the account entry for token %j as %s', (token, value, status) => {
 		const settings = structuredClone(DEFAULT_SETTINGS);
 		const plugin = {
@@ -157,10 +158,42 @@ describe('settings search', () => {
 	});
 });
 
+describe('token expiry while settings are open', () => {
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+
+	it('redraws the tab when the linked token expires, and not after hide()', () => {
+		vi.useFakeTimers();
+		vi.stubGlobal('window', globalThis);
+		const refresh = vi.fn();
+		const plugin = {
+			settings: structuredClone(DEFAULT_SETTINGS),
+			readStoredTokenValue: () => jwt(60),
+			settingsRefresh: refresh,
+		} as unknown as SettingsTabHost;
+		const tab = new PlaudImporterSettingsTab({} as App, plugin);
+		const schedule = (
+			tab as unknown as { scheduleExpiryRefresh(): void }
+		).scheduleExpiryRefresh.bind(tab);
+		schedule();
+		vi.advanceTimersByTime(59_000);
+		expect(refresh).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(3_000);
+		expect(refresh).toHaveBeenCalledTimes(1);
+
+		schedule();
+		tab.hide();
+		vi.advanceTimersByTime(120_000);
+		expect(refresh).toHaveBeenCalledTimes(1);
+	});
+});
+
 // A JWT whose exp is this many seconds from now.
-function jwt(fromNowSeconds: number): string {
+function jwt(fromNowSeconds: number, typ = 'JWT'): string {
 	const part = (o: object) =>
 		Buffer.from(JSON.stringify(o)).toString('base64url');
 	const exp = Math.floor(Date.now() / 1000) + fromNowSeconds;
-	return `${part({ alg: 'HS256' })}.${part({ exp })}.sig`;
+	return `${part({ alg: 'HS256', typ })}.${part({ exp })}.sig`;
 }

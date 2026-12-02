@@ -494,6 +494,8 @@ const VISIBILITY_PARENTS = new Set([
 	'transcriptPlacement',
 	// Not visibility parents, but shown as a sub-page value.
 	'autoSyncIntervalMinutes',
+	'outputFolder',
+	'debug',
 	...DEFAULT_CONTENT_KEYS,
 ]);
 
@@ -518,6 +520,7 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 	private versionRefresh: (() => void) | null = null;
 	// Set by renderTrashedToggle() so a Plaud version change can show or hide
 	// the row. Null until that row has rendered.
+	private expiryTimer: number | null = null;
 	private trashRowRefresh: (() => void) | null = null;
 
 	constructor(app: App, plugin: SettingsTabHost) {
@@ -537,6 +540,7 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 		this.versionRefresh = null;
 		this.trashRowRefresh = null;
 		this.previewRefreshers.clear();
+		this.clearExpiryTimer();
 		super.hide();
 	}
 
@@ -608,6 +612,7 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 			);
 		};
 		this.signinRefresh = refreshStatus;
+		this.scheduleExpiryRefresh();
 		// Publish the pair to the plugin so a capture that happens outside this
 		// tab (a deep link landing while settings is open) can redraw it. Both
 		// halves are optional-called, so this is safe before the token row has
@@ -667,6 +672,28 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 		refreshStatus();
 	}
 
+	// Redraws the tab when the linked token expires, so the status row and the
+	// Account and sign-in entry stop reading "Signed in". The redraw renders
+	// the token row again, which schedules the next one.
+	private scheduleExpiryRefresh(): void {
+		this.clearExpiryTimer();
+		const { connected, life } = this.readConnection();
+		if (!connected || life === null) return;
+		// setTimeout holds at most 2^31-1 ms (about 24 days).
+		const delay = Math.min(life.remainingMs + 1000, 2_147_483_647);
+		this.expiryTimer = window.setTimeout(() => {
+			this.expiryTimer = null;
+			this.plugin.settingsRefresh?.();
+		}, delay);
+	}
+
+	private clearExpiryTimer(): void {
+		if (this.expiryTimer !== null) {
+			window.clearTimeout(this.expiryTimer);
+			this.expiryTimer = null;
+		}
+	}
+
 	// The linked credential's state, decoded on demand. Shared by the token
 	// row's status and the Account and sign-in entry, so they always agree.
 	private readConnection() {
@@ -676,7 +703,9 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 		// A linked secret that does not decode to a JWT with a numeric exp
 		// (garbage, or the neighboring profile JWT) must not read as connected
 		// either: the picker links arbitrary ids, so this state is reachable.
-		const unreadable = stored && life === null;
+		// A workspace refresh token (WRT) has a future exp but the data API
+		// rejects it, so it counts as unreadable too.
+		const unreadable = stored && (life === null || life.typ === 'WRT');
 		const expired = life !== null && life.remainingMs <= 0;
 		const connected = stored && !expired && !unreadable;
 		return { value, stored, life, unreadable, expired, connected };
@@ -2335,6 +2364,12 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 				type: 'page',
 				name: 'Ribbon and debugging',
 				desc: 'The ribbon button and debug logging.',
+				displayValue: () =>
+					this.plugin.settings.debug
+						? 'Debug logging on'
+						: this.plugin.settings.showRibbonIcon
+							? 'Ribbon shown'
+							: 'Ribbon hidden',
 				items: [
 					{
 						type: 'group',
