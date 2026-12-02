@@ -6,6 +6,13 @@ All notable changes to Plaud Importer will be documented in this file.
 
 ## [Unreleased]
 
+## [0.46.9] - 2026-12-02
+
+### Fixed
+
+- **Signing in on more than one computer.** A vault synced between computers (Obsidian Sync, Git) carried the Plaud device id from the last computer that signed in to the others. Their sessions then failed to renew, and signing in showed an error. The device id now stays on each computer, in the vault's local storage, and no longer goes into `data.json`. On a computer that was already affected, sign in once more.
+- **Recordings shown as new while notes are still loading.** The import window decides which recordings are already imported from the notes' properties. If it opened while Obsidian was still reading the notes (at startup, or after a large sync or Git pull), every recording looked new. The import window now waits: it shows "Still loading notes" and asks you to try again in a moment.
+
 ## [0.46.8] - 2026-11-13
 
 ### Fixed

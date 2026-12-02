@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-plaud-importer",
-	"version": "0.46.8",
+	"version": "0.46.9",
 	"description": "Import meeting summaries, transcripts, and attachments from Plaud.AI into an Obsidian vault.",
 	"main": "main.js",
 	"scripts": {
@@ -41,7 +41,7 @@
 		"esbuild": "^0.28.1",
 		"eslint": "^9.39.2",
 		"eslint-config-prettier": "^10.1.8",
-		"eslint-plugin-obsidianmd": "^0.5.1",
+		"eslint-plugin-obsidianmd": "^0.6.0",
 		"eslint-plugin-sonarjs": "^4.2.1",
 		"globals": "^17.1.0",
 		"husky": "^9.1.7",
@@ -62,8 +62,9 @@
 		"brace-expansion@2": "^2.1.7",
 		"brace-expansion@5": "^5.0.12",
 		"browserslist": "^4.28.7",
+		"cross-spawn": "^7.1.0",
 		"fast-uri": "^3.1.9",
-		"glob": "^14.0.3",
+		"glob": "^14.0.7",
 		"handlebars": "^4.7.10",
 		"js-yaml": "^4.3.2",
 		"minimatch@10": "^11.0.8",
