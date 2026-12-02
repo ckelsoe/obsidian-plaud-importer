@@ -6,6 +6,13 @@ All notable changes to Plaud Importer will be documented in this file.
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-02
+
+### Changed
+
+- **New settings layout.** The settings tab now shows the connection status and five pages: Account and sign-in, Notes and files, What to import, Import and sync, and Ribbon and debugging. Each page entry shows its current state, such as "Signed in" or "Sync off". Descriptions are shorter, and the long token lists and examples are in collapsed "How it works" blocks.
+- **Obsidian 1.13.1 or newer is required.** The settings pages use APIs from that version.
+
 ## [0.46.9] - 2026-12-02
 
 ### Fixed

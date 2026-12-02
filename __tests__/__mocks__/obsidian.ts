@@ -148,6 +148,9 @@ export class PluginSettingTab {
 		this.plugin = plugin;
 	}
 
+	// Obsidian 1.13+ redraws the declarative settings with this.
+	update(): void {}
+
 	display(): void {}
 	hide(): void {}
 }

@@ -6,7 +6,7 @@ Thanks for the interest in Plaud Importer. This document covers local setup, con
 
 - Node.js 20 or newer
 - npm 10 or newer
-- An Obsidian test vault (1.11.4+) for hands-on verification
+- An Obsidian test vault (1.13.1+) for hands-on verification
 - A Plaud.AI account if you intend to exercise live import paths
 
 ## Local setup
