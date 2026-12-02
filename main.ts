@@ -130,6 +130,12 @@ const LEGACY_REFRESH_SECRET_ID = 'plaud-importer-refresh-token';
 // flow (where Google/Apple SSO work, unlike an embedded webview).
 const PLAUD_WEB_URL = DEFAULT_SIGN_IN_PORTAL_URL;
 
+// Vault-scoped localStorage key for plaudDeviceId. Plaud issues the device id
+// per sign-in window, and each machine keeps its own tokens, so the id is
+// per-device state: in data.json, a vault synced between machines carried one
+// machine's id to the others and broke their session renewal.
+const DEVICE_ID_STORAGE_KEY = 'plaud-importer-device-id';
+
 // Standalone HTML page opened in the system browser for one-time bookmark
 // setup. It offers the sign-in bookmarklet (token-candidates.ts) as a
 // draggable link so a non-technical user can drag it onto their bookmarks bar
@@ -352,7 +358,7 @@ export default class PlaudImporterPlugin extends Plugin {
 		// reference taken here would be the pre-load default forever after.
 		getSettings: () => this.settings,
 		setSecret: (id, secret) => this.app.secretStorage.setSecret(id, secret),
-		saveData: (data) => this.saveData(data),
+		saveData: (data) => this.persistSettings(data),
 		isDisposed: () => this.disposed,
 		clearStoredRefreshToken: () => this.clearStoredRefreshToken(),
 		clearRefreshFailure: () => {
@@ -2724,6 +2730,15 @@ export default class PlaudImporterPlugin extends Plugin {
 			);
 			return;
 		}
+		// The imported-note index reads frontmatter from the metadata cache. While
+		// Obsidian is still parsing the output folder (startup, a large sync or
+		// git pull) it is incomplete and every recording would look new.
+		if (outputFolderCacheIsCold(this.app, this.settings.outputFolder)) {
+			new Notice(
+				'Plaud importer: still loading notes. Try the import again in a moment.',
+			);
+			return;
+		}
 		// Mark the modal open for its whole lifetime so a background auto-sync
 		// tick does not start alongside a manual import. Cleared from onClosed
 		// below. Uses its own flag (not the tick's) so the two never clobber.
@@ -2847,6 +2862,21 @@ export default class PlaudImporterPlugin extends Plugin {
 		}
 		if (typeof this.settings.plaudDeviceId !== 'string') {
 			this.settings.plaudDeviceId = '';
+		}
+		// The device id lives in this device's localStorage. A data.json value
+		// is from a version that synced it: adopt it once (right on the machine
+		// that last signed in; elsewhere a fresh sign-in replaces it), and the
+		// next save drops it from data.json.
+		const localDeviceId: unknown = this.app.loadLocalStorage(
+			DEVICE_ID_STORAGE_KEY,
+		);
+		if (typeof localDeviceId === 'string') {
+			this.settings.plaudDeviceId = localDeviceId;
+		} else if (this.settings.plaudDeviceId.length > 0) {
+			this.app.saveLocalStorage(
+				DEVICE_ID_STORAGE_KEY,
+				this.settings.plaudDeviceId,
+			);
 		}
 		// A cleared secret picker reports null; a data.json saved before that was
 		// handled can carry it, and secretId.length would then crash.
@@ -2982,7 +3012,18 @@ export default class PlaudImporterPlugin extends Plugin {
 	}
 
 	async saveSettings() {
-		await this.saveData(this.settings);
+		await this.persistSettings(this.settings);
+	}
+
+	// Every settings write goes through here: the device id goes to this
+	// device's localStorage, everything else to data.json.
+	private async persistSettings(data: PlaudImporterSettings): Promise<void> {
+		const { plaudDeviceId, ...synced } = data;
+		await this.saveData(synced);
+		this.app.saveLocalStorage(
+			DEVICE_ID_STORAGE_KEY,
+			plaudDeviceId.length > 0 ? plaudDeviceId : null,
+		);
 	}
 
 	/**

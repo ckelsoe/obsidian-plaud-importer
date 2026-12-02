@@ -9,7 +9,8 @@ import PlaudImporterPlugin from '../main';
 async function loadWith(
 	stored: Record<string, unknown>,
 ): Promise<PlaudImporterPlugin> {
-	const plugin = new PlaudImporterPlugin({} as never, {} as never);
+	const app = { loadLocalStorage: () => null, saveLocalStorage: () => {} };
+	const plugin = new PlaudImporterPlugin(app as never, {} as never);
 	plugin.loadData = () => Promise.resolve(stored);
 	plugin.saveData = () => Promise.resolve();
 	await plugin.loadSettings();
