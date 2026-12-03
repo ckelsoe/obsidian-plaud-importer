@@ -16,7 +16,9 @@ updates:
           - "*"
   # npm: one grouped PR a week with the minor and patch releases of every
   # package, direct and transitive. Majors are raised by hand, and so is
-  # obsidian: a newer version types APIs newer than minAppVersion. allow's
+  # obsidian: a newer version types APIs newer than minAppVersion. The
+  # @codemirror packages move with obsidian, which pins them exactly as peers:
+  # a lone bump breaks npm ci. allow's
   # update-types and the cooldown limit version updates only, so security
   # updates still arrive at once, at any version.
   - package-ecosystem: npm
@@ -30,8 +32,19 @@ updates:
         update-types:
           - version-update:semver-minor
           - version-update:semver-patch
+    # Each ignore names its update types: an ignore without them would also
+    # block security updates.
     ignore:
       - dependency-name: obsidian
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+      - dependency-name: "@codemirror/*"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
     groups:
       npm:
         patterns:
