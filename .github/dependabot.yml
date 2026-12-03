@@ -1,4 +1,5 @@
-# Keeps the SHA-pinned GitHub Actions current. One grouped PR a month.
+# Keeps the SHA-pinned GitHub Actions (one grouped PR a month) and the npm
+# packages (one grouped PR a week) current.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -11,5 +12,27 @@ updates:
       default-days: 7
     groups:
       actions:
+        patterns:
+          - "*"
+  # npm: one grouped PR a week with the minor and patch releases of every
+  # package, direct and transitive. Majors are raised by hand, and so is
+  # obsidian: a newer version types APIs newer than minAppVersion. allow's
+  # update-types and the cooldown limit version updates only, so security
+  # updates still arrive at once, at any version.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    allow:
+      - dependency-type: all
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-patch
+    ignore:
+      - dependency-name: obsidian
+    groups:
+      npm:
         patterns:
           - "*"
