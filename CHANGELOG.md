@@ -6,6 +6,12 @@ All notable changes to Plaud Importer will be documented in this file.
 
 ## [Unreleased]
 
+## [0.47.1] - 2026-12-03
+
+### Changed
+
+- Uses version 0.2.1 of the shared recording importer library. Nothing changes in use.
+
 ## [0.47.0] - 2026-12-02
 
 ### Changed
