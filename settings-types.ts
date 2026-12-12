@@ -17,6 +17,7 @@ import {
 } from 'obsidian-recording-importer-core';
 import type { SignInMethod } from './reconnect-routing';
 import type { OlderRecordingsPolicy } from './auto-sync-older';
+import type { LibraryQueue } from './library-queue';
 import type { PlaudVersion, PlaudVersionOverride } from './plaud-version';
 
 // Curated list of Lucide icon IDs offered in the "Ribbon icon" setting.
@@ -234,6 +235,9 @@ export interface PlaudImporterSettings {
 	// recording edited at or before it was seen by an earlier tick. null until
 	// the first tick.
 	autoSyncWatermarkMs: number | null;
+	// The library's background import still to run (library-queue.ts), kept so
+	// a restart resumes it. null when nothing is queued.
+	libraryImportQueue: LibraryQueue | null;
 	// How the current session was captured: the embedded email window or the
 	// browser/bookmarklet flow. Routes Reconnect to the sign-in method that can
 	// work for the account (Google/Apple cannot complete in the embedded
@@ -392,6 +396,7 @@ export const DEFAULT_SETTINGS: PlaudImporterSettings = {
 	autoSyncIntervalMinutes: 60,
 	autoSyncOlderRecordings: 'ask',
 	autoSyncWatermarkMs: null,
+	libraryImportQueue: null,
 	signInMethod: '',
 	sessionWarnedForExpMs: 0,
 	settingsVersion: CURRENT_SETTINGS_VERSION,

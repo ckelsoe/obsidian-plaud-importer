@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-plaud-importer",
-	"version": "0.48.0",
+	"version": "0.49.0",
 	"description": "Import meeting summaries, transcripts, and attachments from Plaud.AI into an Obsidian vault.",
 	"main": "main.js",
 	"scripts": {
@@ -28,7 +28,7 @@
 	"author": "Charles Kelsoe (ckelsoe)",
 	"license": "MIT",
 	"dependencies": {
-		"obsidian-recording-importer-core": "github:ckelsoe/obsidian-recording-importer-core#v0.3.0"
+		"obsidian-recording-importer-core": "github:ckelsoe/obsidian-recording-importer-core#v0.3.2"
 	},
 	"devDependencies": {
 		"@codemirror/state": "^6.7.6",

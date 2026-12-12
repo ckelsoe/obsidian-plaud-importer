@@ -6,6 +6,16 @@ All notable changes to Plaud Importer will be documented in this file.
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-12
+
+### Added
+
+- **Plaud library.** A new tab lists every recording in your Plaud account and whether it is in your vault: not imported, update available, in vault, ignored, from a source you turned off, still processing in Plaud, or in Plaud's trash. Notes whose recording is no longer in Plaud are listed too. Counts for each state filter the list, with search, a date range and a source filter. Select recordings, or everything in a filter, and import them in the background: 10 at a time, with progress in the status bar, where you can pause, resume or cancel. The import continues after a restart, and waits for you to sign in again if your session expires. Open the library with the **Open library** command, the icon in the import window, the button in Settings, Import and sync, or **Review** on the older-recordings notice. (#199)
+
+### Changed
+
+- Uses version 0.3.2 of the shared recording importer library.
+
 ## [0.48.0] - 2026-12-12
 
 ### Fixed
