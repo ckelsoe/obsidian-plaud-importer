@@ -1,4 +1,5 @@
 import {
+	Menu,
 	type Modal,
 	Notice,
 	Plugin,
@@ -46,8 +47,27 @@ import {
 	type AutoSyncState,
 	trimTrailingChars,
 	hideManagedMarkers,
+	effectiveCaptureOffsetMinutes,
+	formatDate,
+	recordingAmbiguousKeys,
 } from 'obsidian-recording-importer-core';
 import { ImportModal, classifyError } from './import-modal';
+import { libraryStatus, type LibraryStatus } from './library-model';
+import { redactJwtLike } from './jwt-redact';
+import {
+	enqueue,
+	isLibraryQueue,
+	nextBatch,
+	queueDoneMessage,
+	queueProgressText,
+	settleBatch,
+} from './library-queue';
+import {
+	LIBRARY_VIEW_TYPE,
+	LibraryView,
+	type LibraryHost,
+	type LibraryScan,
+} from './library-view';
 import {
 	isCatchUpPending,
 	isOlderRecordingsPolicy,
@@ -89,6 +109,7 @@ import {
 import { MigrationPreviewModal } from './migration-modal';
 import { plaudFolderLoader } from './folder-catalog';
 import type { PlaudClient, PlaudDevice } from './plaud-client';
+import { recordingSourceLabel } from './plaud-client';
 import {
 	preferWindowForReconnect,
 	ssoReconnectHint,
@@ -152,6 +173,17 @@ const AUTO_SYNC_PAGE_SIZE = 50;
 const AUTO_SYNC_MAX_PAGES = 1000;
 // Gap between the ticks that import older recordings the user agreed to.
 const OLDER_CATCH_UP_DELAY_MS = 60 * 1000;
+// Library background import: the gap between batches, the wait when another
+// import holds the lock or the notes are still loading, and the first resume
+// after startup.
+const LIBRARY_NEXT_BATCH_MS = 500;
+const LIBRARY_RETRY_MS = 30 * 1000;
+// Notes a batch just wrote are unread for a moment; check again soon.
+const LIBRARY_COLD_RETRY_MS = 2 * 1000;
+const LIBRARY_RESUME_DELAY_MS = 30 * 1000;
+// A batch reads the list again when it is older than this, so a recording
+// trashed or changed in Plaud since then is classified from fresh data.
+const LIBRARY_SCAN_MAX_AGE_MS = 15 * 60 * 1000;
 
 // Standalone HTML page opened in the system browser for one-time bookmark
 // setup. It offers the sign-in bookmarklet (token-candidates.ts) as a
@@ -292,6 +324,26 @@ export default class PlaudImporterPlugin extends Plugin {
 	// The last tick saw work only a full scan is sure to reach (core `rescan`).
 	private rescanDue = false;
 	private olderAskNotice: Notice | null = null;
+	// The library view (library-view.ts) and its background import. The scan
+	// lasts for the session and is never saved; the queue is in settings.
+	private libraryScan: LibraryScan | null = null;
+	private readonly libraryRecordings = new Map<string, Recording>();
+	private libraryInitialStatus: LibraryStatus | null = null;
+	private readonly libraryListeners = new Set<() => void>();
+	private libraryTimeoutId: number | undefined;
+	// Bumped when the user cancels, so a batch still running for the cancelled
+	// queue stops and never settles into a queue started after it.
+	private libraryQueueGeneration = 0;
+	// Bumped when the account or portal changes, so a scan still reading the
+	// old one never fills the cache.
+	private libraryScanGeneration = 0;
+	// Counts sign-ins and renewals, so a batch that started before one does
+	// not report the old session's expiry after it.
+	private librarySignIns = 0;
+	// The linked secret the library list was read with.
+	private librarySecretId = '';
+	private libraryWaitingForSignIn = false;
+	private libraryStatusEl: HTMLElement | null = null;
 	// Pre-expiry session warning timer (issue #78). A real scheduled timeout,
 	// deliberately NOT an auto-sync tick hook: auto-sync defaults off and its
 	// cadence misses short warn windows. Armed by
@@ -396,6 +448,9 @@ export default class PlaudImporterPlugin extends Plugin {
 		// A sign-in can be to another account: check its older recordings too.
 		// Only ever sets the check, so the session's first full scan is kept.
 		noteUserSignIn: () => {
+			// The new sign-in may be another account.
+			this.resetLibraryScan();
+			this.resumeLibraryAfterSignIn();
 			if (this.settings.autoSyncOlderRecordings !== 'never') {
 				this.olderCheckDue = true;
 				// A tick already running belongs to the old sign-in: it must not
@@ -550,6 +605,22 @@ export default class PlaudImporterPlugin extends Plugin {
 				});
 			},
 		);
+
+		this.registerView(
+			LIBRARY_VIEW_TYPE,
+			(leaf) => new LibraryView(leaf, this.libraryHost()),
+		);
+		this.addCommand({
+			id: 'open-library',
+			name: 'Open library',
+			callback: () => void this.openLibrary(),
+		});
+		this.libraryStatusEl = this.addStatusBarItem();
+		this.libraryStatusEl.addClass('plaud-importer-library-status-bar');
+		this.libraryStatusEl.addEventListener('click', (evt) =>
+			this.showLibraryMenu(evt),
+		);
+		this.updateLibraryStatus();
 
 		this.addCommand({
 			id: 'import-recent',
@@ -762,6 +833,8 @@ export default class PlaudImporterPlugin extends Plugin {
 			// The client exists now, so a scheduled tick can run. Starts the
 			// timer only when auto-sync is enabled; deferred first run is inside.
 			this.reconcileAutoSync();
+			// Resume a background import saved before the last restart.
+			this.scheduleLibraryBatch(LIBRARY_RESUME_DELAY_MS);
 			// Arm the pre-expiry session warning for the stored credential
 			// (issue #78). Runs regardless of auto-sync state.
 			this.sessionRenewal.reconcileExpiryWarning();
@@ -943,6 +1016,8 @@ export default class PlaudImporterPlugin extends Plugin {
 	 * each call via providers.
 	 */
 	private buildClient(): void {
+		// A new client may read another portal, where ids differ.
+		this.resetLibraryScan();
 		const tokenProvider = () =>
 			this.app.secretStorage.getSecret(this.settings.secretId);
 		this.clientIsV4 = this.usesV4Portal();
@@ -1009,6 +1084,10 @@ export default class PlaudImporterPlugin extends Plugin {
 		if (this.olderCatchUpTimeoutId !== undefined) {
 			window.clearTimeout(this.olderCatchUpTimeoutId);
 			this.olderCatchUpTimeoutId = undefined;
+		}
+		if (this.libraryTimeoutId !== undefined) {
+			window.clearTimeout(this.libraryTimeoutId);
+			this.libraryTimeoutId = undefined;
 		}
 		// Both renewal timers and the notices they own, in one teardown.
 		this.sessionRenewal.dispose();
@@ -2085,8 +2164,467 @@ export default class PlaudImporterPlugin extends Plugin {
 				'Import',
 				() => this.approveOlderImport(),
 				'Not now',
+				{
+					label: 'Review',
+					onAction: () => this.openLibrary('missing'),
+				},
 			);
 		}
+	}
+
+	// ----- Library view and background import -----------------------------
+
+	/** Open the library in a tab, or bring it forward, showing `status` if given. */
+	async openLibrary(status?: LibraryStatus): Promise<void> {
+		const existing =
+			this.app.workspace.getLeavesOfType(LIBRARY_VIEW_TYPE)[0];
+		if (existing !== undefined) {
+			await this.app.workspace.revealLeaf(existing);
+			if (status !== undefined && existing.view instanceof LibraryView) {
+				existing.view.showStatus(status);
+			}
+			return;
+		}
+		this.libraryInitialStatus = status ?? null;
+		await this.app.workspace
+			.getLeaf('tab')
+			.setViewState({ type: LIBRARY_VIEW_TYPE, active: true });
+	}
+
+	private libraryHost(): LibraryHost {
+		return {
+			cachedScan: () => this.libraryScan,
+			scanGeneration: () => this.libraryScanGeneration,
+			scan: async (onProgress) => {
+				const scan = await this.scanLibrary(onProgress);
+				if (scan === null) {
+					throw new Error(
+						'The list was not loaded because your Plaud sign-in changed. Select refresh to load it.',
+					);
+				}
+				return scan;
+			},
+			buildIndex: () => {
+				const state = buildImportedIndexWithColdCheck(
+					PLAUD_PROFILE,
+					this.app,
+					this.settings.outputFolder,
+				);
+				return state.isCold ? null : state.index;
+			},
+			ignoredIds: () =>
+				new Set(
+					this.settings.ignoredRecordingIds.map(
+						(id) => id as RecordingId,
+					),
+				),
+			sourceFilter: () => buildSourceFilter(this.settings),
+			sourceLabel: (r) =>
+				recordingSourceLabel(r.source, this.deviceNameMap()),
+			formatWhen: (r) =>
+				formatDate(
+					r.createdAt,
+					effectiveCaptureOffsetMinutes(
+						r,
+						this.settings.fallbackTimezone,
+					),
+				),
+			captureDay: (r) =>
+				formatDate(
+					r.createdAt,
+					effectiveCaptureOffsetMinutes(
+						r,
+						this.settings.fallbackTimezone,
+					),
+				).slice(0, 10),
+			describeError: (err) =>
+				redactJwtLike(classifyError(err).message, '[redacted-token]'),
+			setIgnored: (id, ignored) => this.setRecordingIgnored(id, ignored),
+			importInBackground: (recordings) =>
+				this.enqueueLibraryImport(recordings),
+			openNote: (path) =>
+				void this.app.workspace.openLinkText(path, '', 'tab'),
+			onChange: (listener) => {
+				this.libraryListeners.add(listener);
+				return () => this.libraryListeners.delete(listener);
+			},
+			takeInitialStatus: () => {
+				const status = this.libraryInitialStatus;
+				this.libraryInitialStatus = null;
+				return status;
+			},
+		};
+	}
+
+	/** Read the whole list, newest first, and keep it for the session. */
+	/** A sign-in or session renewal landed: a queue waiting for one goes on. */
+	private resumeLibraryAfterSignIn(): void {
+		this.librarySignIns += 1;
+		if (this.libraryWaitingForSignIn) {
+			this.libraryWaitingForSignIn = false;
+			this.scheduleLibraryBatch(0);
+		}
+	}
+
+	/** Forget this session's list, after a sign-in or portal change. */
+	private resetLibraryScan(): void {
+		this.libraryScanGeneration += 1;
+		this.libraryScan = null;
+		this.libraryRecordings.clear();
+		this.notifyLibrary();
+	}
+
+	/**
+	 * Read the whole list and keep it for the session. Null when `shouldStop`
+	 * turns true, the plugin unloads, or the sign-in changes partway: then
+	 * nothing is kept.
+	 */
+	private async scanLibrary(
+		onProgress: (count: number) => void,
+		shouldStop: () => boolean = () => false,
+	): Promise<LibraryScan | null> {
+		// A library tab restored at startup opens before onLayoutReady builds
+		// the client; wait for it.
+		await new Promise<void>((resolve) =>
+			this.app.workspace.onLayoutReady(resolve),
+		);
+		const client = this.client;
+		if (client === undefined) {
+			throw new Error(
+				'Plaud Importer is still starting up. Try again in a moment.',
+			);
+		}
+		const generation = this.libraryScanGeneration;
+		const stopped = (): boolean =>
+			this.disposed ||
+			shouldStop() ||
+			generation !== this.libraryScanGeneration;
+		const listPage = createSequentialPageFetcher(client, 'start_time');
+		const recordings: Recording[] = [];
+		for (let page = 0; page < AUTO_SYNC_MAX_PAGES; page++) {
+			if (stopped()) return null;
+			const recs = await listPage(recordings.length, AUTO_SYNC_PAGE_SIZE);
+			if (stopped()) return null;
+			recordings.push(...recs);
+			onProgress(recordings.length);
+			if (recs.length < AUTO_SYNC_PAGE_SIZE) break;
+		}
+		this.libraryRecordings.clear();
+		for (const r of recordings) {
+			this.libraryRecordings.set(PLAUD_PROFILE.canonicalId(r.id), r);
+		}
+		// From the map, so a recording that a page shift repeated is listed once.
+		this.libraryScan = {
+			recordings: [...this.libraryRecordings.values()],
+			at: new Date(),
+		};
+		return this.libraryScan;
+	}
+
+	private async setRecordingIgnored(
+		id: RecordingId,
+		ignored: boolean,
+	): Promise<void> {
+		const ids = new Set(
+			this.settings.ignoredRecordingIds.map((i) => i as RecordingId),
+		);
+		if (ignored) ids.add(id);
+		else ids.delete(id);
+		await this.applyImportViewState({ ignoredRecordingIds: [...ids] });
+	}
+
+	private notifyLibrary(): void {
+		for (const listener of this.libraryListeners) listener();
+	}
+
+	/** Save settings from a background task, after any sign-in being saved. */
+	private async saveSettingsInBackground(): Promise<void> {
+		await this.captureStore.whenIdle();
+		if (this.disposed) return;
+		await this.saveSettings();
+	}
+
+	private enqueueLibraryImport(recordings: readonly Recording[]): void {
+		for (const r of recordings) {
+			this.libraryRecordings.set(PLAUD_PROFILE.canonicalId(r.id), r);
+		}
+		this.settings.libraryImportQueue = {
+			// Canonical ids, so the same recording queued on 3.0 and on 4.0
+			// (abc and of_abc) is queued once.
+			...enqueue(
+				this.settings.libraryImportQueue,
+				recordings.map((r) => PLAUD_PROFILE.canonicalId(r.id)),
+			),
+			paused: false,
+		};
+		void this.saveSettingsInBackground();
+		this.updateLibraryStatus();
+		this.scheduleLibraryBatch(0);
+	}
+
+	private scheduleLibraryBatch(delayMs: number): void {
+		if (this.disposed) return;
+		if (this.libraryTimeoutId !== undefined) {
+			window.clearTimeout(this.libraryTimeoutId);
+		}
+		this.libraryTimeoutId = window.setTimeout(() => {
+			this.libraryTimeoutId = undefined;
+			void this.runLibraryBatch();
+		}, delayMs);
+	}
+
+	/**
+	 * True when the running batch should stop: unloaded, paused, cancelled, or
+	 * the sign-in or portal changed (its ids and client are then stale).
+	 */
+	private libraryStopRequested(
+		generation: number,
+		scanGeneration: number,
+	): boolean {
+		const queue = this.settings.libraryImportQueue;
+		return (
+			this.disposed ||
+			generation !== this.libraryQueueGeneration ||
+			scanGeneration !== this.libraryScanGeneration ||
+			queue === null ||
+			queue.paused
+		);
+	}
+
+	/**
+	 * Import the next batch of the library queue. Shares the single-flight
+	 * lock (autoSyncTickInFlight) with auto-sync and the import window, so only
+	 * one import writes at a time; it waits while either holds it.
+	 */
+	private async runLibraryBatch(): Promise<void> {
+		const queue = this.settings.libraryImportQueue;
+		if (
+			this.disposed ||
+			queue === null ||
+			queue.paused ||
+			this.libraryWaitingForSignIn
+		) {
+			this.updateLibraryStatus();
+			return;
+		}
+		if (queue.ids.length === 0) {
+			await this.finishLibraryQueue();
+			return;
+		}
+		if (
+			this.client === undefined ||
+			this.importModalOpen ||
+			this.autoSyncTickInFlight
+		) {
+			this.scheduleLibraryBatch(LIBRARY_RETRY_MS);
+			return;
+		}
+		const indexState = buildImportedIndexWithColdCheck(
+			PLAUD_PROFILE,
+			this.app,
+			this.settings.outputFolder,
+		);
+		if (indexState.isCold) {
+			this.scheduleLibraryBatch(LIBRARY_COLD_RETRY_MS);
+			return;
+		}
+		const batch = nextBatch(queue);
+		const generation = this.libraryQueueGeneration;
+		const scanGeneration = this.libraryScanGeneration;
+		const stopRequested = (): boolean =>
+			this.libraryStopRequested(generation, scanGeneration);
+		const signIns = this.librarySignIns;
+		let retryMs = LIBRARY_NEXT_BATCH_MS;
+		this.autoSyncTickInFlight = true;
+		try {
+			// The recordings come from this session's scan; after a restart the
+			// queue holds only ids, so read the list first.
+			// Keyed by canonical id: a queue saved on the 3.0 portal still finds
+			// its recordings on 4.0, where the ids carry a prefix.
+			const recordingOf = (id: string): Recording | undefined =>
+				this.libraryRecordings.get(PLAUD_PROFILE.canonicalId(id));
+			let index = indexState.index;
+			const scanAt = this.libraryScan?.at.getTime();
+			if (
+				scanAt === undefined ||
+				Date.now() - scanAt > LIBRARY_SCAN_MAX_AGE_MS ||
+				batch.some((id) => recordingOf(id) === undefined)
+			) {
+				const scan = await this.scanLibrary(
+					() => undefined,
+					stopRequested,
+				);
+				// Stopped, or the sign-in changed: try again on the next run.
+				if (scan === null) return;
+				// The output folder may have changed during the scan: read the
+				// notes again so updates only touch notes in the current folder.
+				const fresh = buildImportedIndexWithColdCheck(
+					PLAUD_PROFILE,
+					this.app,
+					this.settings.outputFolder,
+				);
+				if (fresh.isCold) {
+					retryMs = LIBRARY_COLD_RETRY_MS;
+					return;
+				}
+				index = fresh.index;
+			}
+			const ambiguousKeys = recordingAmbiguousKeys([
+				...this.libraryRecordings.values(),
+			]);
+			// Classify again now: the ignore list, the source filter or Plaud
+			// may have changed since these were queued.
+			const ignoredIds = new Set(
+				this.settings.ignoredRecordingIds.map(
+					(id) => id as RecordingId,
+				),
+			);
+			const sourceFilter = buildSourceFilter(this.settings);
+			const newRecs: Recording[] = [];
+			const changedRecs: Recording[] = [];
+			let current = 0;
+			let excluded = 0;
+			for (const id of batch) {
+				// An id no longer in Plaud has nothing to import: it counts as failed.
+				const r = recordingOf(id);
+				if (r === undefined) continue;
+				const status = libraryStatus(
+					r,
+					index,
+					ignoredIds,
+					sourceFilter,
+					ambiguousKeys,
+				);
+				if (status === 'missing') newRecs.push(r);
+				else if (status === 'update') changedRecs.push(r);
+				else if (status === 'in-vault') current += 1;
+				else excluded += 1;
+			}
+			const result = await this.importAutoSyncCandidates(
+				newRecs,
+				changedRecs,
+				index,
+				stopRequested,
+			);
+			if (this.disposed) return;
+			const latest = this.settings.libraryImportQueue;
+			// Cancelled, or paused mid-batch: the batch stays queued and is
+			// checked again on resume, so notes it already wrote count as done.
+			if (stopRequested() || latest === null) {
+				return;
+			}
+			this.settings.libraryImportQueue = settleBatch(
+				latest,
+				batch,
+				current + result.imported + result.updated,
+				excluded,
+			);
+			await this.saveSettingsInBackground();
+		} catch (err) {
+			const classification = classifyError(err);
+			if (
+				generation !== this.libraryQueueGeneration ||
+				scanGeneration !== this.libraryScanGeneration
+			) {
+				// A cancelled queue's batch, or one for the old sign-in or portal:
+				// its failure is not the current session's.
+			} else if (categoryAllowsReauth(classification.category)) {
+				if (signIns !== this.librarySignIns) {
+					// Signed in again while this batch ran: retry with the new session.
+				} else {
+					// Wait for a sign-in or a session renewal (resumeAutoSyncIfPaused).
+					this.libraryWaitingForSignIn = true;
+					new Notice(
+						'Plaud import: your Plaud session expired. Sign in again to continue the import.',
+					);
+				}
+			} else {
+				console.error(
+					'Plaud importer: library import batch failed',
+					redactJwtLike(String(err), '[redacted-token]'),
+				);
+				retryMs = LIBRARY_RETRY_MS;
+			}
+		} finally {
+			this.autoSyncTickInFlight = false;
+			this.updateLibraryStatus();
+			if (!this.disposed && !this.libraryWaitingForSignIn) {
+				this.scheduleLibraryBatch(retryMs);
+			}
+		}
+	}
+
+	private async finishLibraryQueue(): Promise<void> {
+		const queue = this.settings.libraryImportQueue;
+		if (queue === null) return;
+		new Notice(queueDoneMessage(queue));
+		this.settings.libraryImportQueue = null;
+		this.updateLibraryStatus();
+		await this.saveSettingsInBackground();
+	}
+
+	private setLibraryPaused(paused: boolean): void {
+		const queue = this.settings.libraryImportQueue;
+		if (queue === null) return;
+		// Resume tries again even if the last batch was waiting for a sign-in.
+		if (!paused) this.libraryWaitingForSignIn = false;
+		this.settings.libraryImportQueue = { ...queue, paused };
+		void this.saveSettingsInBackground();
+		this.updateLibraryStatus();
+		if (!paused) this.scheduleLibraryBatch(0);
+	}
+
+	private cancelLibraryImport(): void {
+		const queue = this.settings.libraryImportQueue;
+		if (queue === null) return;
+		this.settings.libraryImportQueue = null;
+		this.libraryQueueGeneration += 1;
+		this.libraryWaitingForSignIn = false;
+		void this.saveSettingsInBackground();
+		this.updateLibraryStatus();
+		new Notice(
+			`Plaud import: cancelled. ${queue.done} ${queue.done === 1 ? 'recording was' : 'recordings were'} done.`,
+		);
+	}
+
+	private updateLibraryStatus(): void {
+		const el = this.libraryStatusEl;
+		if (el === null) return;
+		const queue = this.settings.libraryImportQueue;
+		el.toggleClass('plaud-importer-hidden', queue === null);
+		if (queue !== null) {
+			el.setText(queueProgressText(queue, this.libraryWaitingForSignIn));
+		}
+	}
+
+	private showLibraryMenu(evt: MouseEvent): void {
+		const queue = this.settings.libraryImportQueue;
+		if (queue === null) return;
+		const menu = new Menu();
+		menu.addItem((item) =>
+			queue.paused
+				? item
+						.setTitle('Resume import')
+						.setIcon('play')
+						.onClick(() => this.setLibraryPaused(false))
+				: item
+						.setTitle('Pause import')
+						.setIcon('pause')
+						.onClick(() => this.setLibraryPaused(true)),
+		);
+		menu.addItem((item) =>
+			item
+				.setTitle('Cancel import')
+				.setIcon('x')
+				.onClick(() => this.cancelLibraryImport()),
+		);
+		menu.addItem((item) =>
+			item
+				.setTitle('Open library')
+				.setIcon('library')
+				.onClick(() => void this.openLibrary()),
+		);
+		menu.showAtMouseEvent(evt);
 	}
 
 	/** Take down the older-recordings Import notice, if one is on screen. */
@@ -2203,6 +2741,7 @@ export default class PlaudImporterPlugin extends Plugin {
 		// still up. Behind the early return that prompt would be stranded on
 		// screen for the rest of the session.
 		this.clearAutoSyncPauseNotice();
+		this.resumeLibraryAfterSignIn();
 		if (!this.autoSyncState.paused) return;
 		this.autoSyncState = nextAutoSyncState(this.autoSyncState, 'ok');
 		this.logAutoSync('auto-sync resumed after re-auth');
@@ -2327,6 +2866,8 @@ export default class PlaudImporterPlugin extends Plugin {
 		onAction: () => unknown,
 		// Optional second button that only closes the notice ("Not now").
 		dismissLabel?: string,
+		// Optional button between the two that runs its own action ("Review").
+		extra?: { readonly label: string; readonly onAction: () => unknown },
 	): Notice {
 		const frag = createFragment();
 		frag.createSpan({ text: `${message} ` });
@@ -2337,6 +2878,14 @@ export default class PlaudImporterPlugin extends Plugin {
 			cls: 'plaud-importer-notice-action',
 			attr: { role: 'button', tabindex: '0' },
 		});
+		const extraEl =
+			extra === undefined
+				? null
+				: frag.createSpan({
+						text: extra.label,
+						cls: 'plaud-importer-notice-action',
+						attr: { role: 'button', tabindex: '0' },
+					});
 		const dismissEl =
 			dismissLabel === undefined
 				? null
@@ -2355,14 +2904,14 @@ export default class PlaudImporterPlugin extends Plugin {
 		notice.messageEl.addEventListener('click', () => {
 			this.actionNotices.delete(notice);
 		});
-		const activate = (): void => {
+		const activateWith = (action: () => unknown) => (): void => {
 			this.actionNotices.delete(notice);
 			notice.hide();
 			// If the plugin unloaded while the notice was on screen, do nothing.
 			if (this.disposed) return;
 			void (async () => {
 				try {
-					await onAction();
+					await action();
 				} catch (err) {
 					console.error('Plaud importer: notice action failed', err);
 					new Notice(
@@ -2376,7 +2925,11 @@ export default class PlaudImporterPlugin extends Plugin {
 			notice.hide();
 		};
 		for (const [el, run] of [
-			[actionEl, activate],
+			[actionEl, activateWith(onAction)],
+			[
+				extraEl,
+				extra === undefined ? dismiss : activateWith(extra.onAction),
+			],
 			[dismissEl, dismiss],
 		] as const) {
 			if (el === null) continue;
@@ -2936,7 +3489,7 @@ export default class PlaudImporterPlugin extends Plugin {
 		}
 		if (this.autoSyncTickInFlight) {
 			new Notice(
-				'Plaud importer: auto-sync is running. Try again shortly.',
+				'Plaud importer: auto-sync or a background import is running. Try again shortly.',
 			);
 			return;
 		}
@@ -2994,50 +3547,56 @@ export default class PlaudImporterPlugin extends Plugin {
 		// Snapshot settings at invocation time (via buildImportRuntimeOptions,
 		// the same builder the headless auto-sync path uses) so changes in the
 		// settings tab take effect on the next click without reinstantiation.
-		new ImportModal(this.app, client, {
-			...this.buildImportRuntimeOptions(),
-			// Single-source the routing decision with reconnectFromNotice
-			// (issue #78): a browser/bookmarklet (SSO) session must not be
-			// pushed at the embedded email window on auth-error screens.
-			prefersSsoReauth: !this.reconnectPrefersWindow(),
-			// The 4.0 list never includes trash, so its Trashed filter
-			// would do nothing.
-			trashListed: !this.usesV4Portal(),
-			// After a successful in-modal re-auth, clear any auth pause so
-			// background sync resumes without waiting for the settings tab.
-			onReauth: async () => {
-				// The modal only needs to know whether to carry on, and
-				// reauthenticate has already explained any failure it can.
-				const captured = (await this.reauthenticate()) === 'captured';
-				if (captured) this.resumeAutoSyncIfPaused();
-				return captured;
-			},
-			onReauthSso: {
-				setupBookmark: () => {
-					void this.openBookmarkSetupPage();
+		new ImportModal(
+			this.app,
+			client,
+			{
+				...this.buildImportRuntimeOptions(),
+				// Single-source the routing decision with reconnectFromNotice
+				// (issue #78): a browser/bookmarklet (SSO) session must not be
+				// pushed at the embedded email window on auth-error screens.
+				prefersSsoReauth: !this.reconnectPrefersWindow(),
+				// The 4.0 list never includes trash, so its Trashed filter
+				// would do nothing.
+				trashListed: !this.usesV4Portal(),
+				// After a successful in-modal re-auth, clear any auth pause so
+				// background sync resumes without waiting for the settings tab.
+				onReauth: async () => {
+					// The modal only needs to know whether to carry on, and
+					// reauthenticate has already explained any failure it can.
+					const captured =
+						(await this.reauthenticate()) === 'captured';
+					if (captured) this.resumeAutoSyncIfPaused();
+					return captured;
 				},
-				signIn: () => {
-					new BrowserSignInModal(this.app, () =>
-						this.openPlaudInBrowser(),
-					).open();
+				onReauthSso: {
+					setupBookmark: () => {
+						void this.openBookmarkSetupPage();
+					},
+					signIn: () => {
+						new BrowserSignInModal(this.app, () =>
+							this.openPlaudInBrowser(),
+						).open();
+					},
+					pasteToken: async () => {
+						const ok = await this.pasteTokenFromClipboard();
+						if (ok) this.resumeAutoSyncIfPaused();
+						return ok;
+					},
 				},
-				pasteToken: async () => {
-					const ok = await this.pasteTokenFromClipboard();
-					if (ok) this.resumeAutoSyncIfPaused();
-					return ok;
+				onClosed: () => {
+					this.importModalOpen = false;
+				},
+				// Persist dialog filter toggles and ignore-set changes back to
+				// settings so they survive reopen and auto-sync sees the updated
+				// ignore set on its next tick. The modal owns its own in-memory
+				// copy and calls this after each change.
+				onViewStateChange: (patch) => {
+					void this.applyImportViewState(patch);
 				},
 			},
-			onClosed: () => {
-				this.importModalOpen = false;
-			},
-			// Persist dialog filter toggles and ignore-set changes back to
-			// settings so they survive reopen and auto-sync sees the updated
-			// ignore set on its next tick. The modal owns its own in-memory
-			// copy and calls this after each change.
-			onViewStateChange: (patch) => {
-				void this.applyImportViewState(patch);
-			},
-		}).open();
+			() => void this.openLibrary(),
+		).open();
 	}
 
 	async loadSettings() {
@@ -3124,6 +3683,10 @@ export default class PlaudImporterPlugin extends Plugin {
 		) {
 			this.settings.autoSyncWatermarkMs = null;
 		}
+		if (!isLibraryQueue(this.settings.libraryImportQueue)) {
+			this.settings.libraryImportQueue = null;
+		}
+		this.librarySecretId = this.settings.secretId;
 		// Repair a hand-edited or unknown transcript placement to the default, so
 		// the dropdown and the writer agree on what is in effect.
 		if (!isTranscriptPlacement(this.settings.transcriptPlacement)) {
@@ -3235,6 +3798,14 @@ export default class PlaudImporterPlugin extends Plugin {
 
 	async saveSettings() {
 		await this.persistSettings(this.settings);
+		if (this.settings.secretId !== this.librarySecretId) {
+			// Another linked secret may be another account: read the list again.
+			this.librarySecretId = this.settings.secretId;
+			this.resetLibraryScan();
+		} else {
+			// The ignore list and source filter change what the library shows.
+			this.notifyLibrary();
+		}
 	}
 
 	// Every settings write goes through here: the device id goes to this
@@ -3286,6 +3857,7 @@ export default class PlaudImporterPlugin extends Plugin {
 	// it re-detects on the next import. Returns whether the browser session was
 	// cleared, so the caller can tell the user if only the token was unlinked.
 	async clearSignIn(): Promise<{ sessionCleared: boolean }> {
+		this.resetLibraryScan();
 		let sessionCleared = false;
 		try {
 			// Explicit sign-out, so it also removes the pre-#87 shared leftover.

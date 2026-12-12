@@ -911,3 +911,95 @@
 .plaud-importer-reference[open] > summary {
 	margin-bottom: var(--size-4-1);
 }
+
+/* Library view (library-view.ts) */
+.plaud-importer-library-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--size-4-2);
+	margin-bottom: var(--size-4-3);
+}
+
+.plaud-importer-library-info {
+	font-weight: var(--font-semibold);
+}
+
+.plaud-importer-library-chips,
+.plaud-importer-library-filters,
+.plaud-importer-library-selection {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--size-4-2);
+	margin-bottom: var(--size-4-3);
+}
+
+.plaud-importer-library-chip.is-active {
+	color: var(--text-on-accent);
+	background: var(--interactive-accent);
+}
+
+.plaud-importer-library-date {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+.plaud-importer-library-selected-count {
+	color: var(--text-muted);
+	margin-right: auto;
+}
+
+.plaud-importer-library-message {
+	padding: var(--size-4-3) 0;
+	color: var(--text-muted);
+}
+
+.plaud-importer-library-group > summary {
+	padding: var(--size-4-1) 0;
+	font-weight: var(--font-semibold);
+	cursor: pointer;
+}
+
+.plaud-importer-library-rows {
+	margin-left: var(--size-4-4);
+}
+
+.plaud-importer-library-status {
+	display: inline-block;
+	padding: 0.05em 0.5em;
+	font-size: 0.75em;
+	font-weight: 500;
+	border-radius: 0.7em;
+	flex-shrink: 0;
+	color: var(--text-muted);
+	background: var(--background-modifier-hover);
+}
+
+.plaud-importer-library-status-missing {
+	color: var(--text-on-accent);
+	background: var(--interactive-accent);
+}
+
+.plaud-importer-library-status-update {
+	color: var(--text-on-accent);
+	background: var(--color-orange);
+}
+
+.plaud-importer-library-actions {
+	display: flex;
+	flex-shrink: 0;
+	gap: var(--size-4-1);
+}
+
+.status-bar-item.plaud-importer-library-status-bar {
+	cursor: pointer;
+}
+
+.status-bar-item.plaud-importer-library-status-bar.plaud-importer-hidden {
+	display: none;
+}
+
+.plaud-importer-buttons > .plaud-importer-library-button {
+	margin-right: auto;
+}

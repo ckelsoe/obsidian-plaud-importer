@@ -64,6 +64,7 @@ Plaud does not offer an official API yet, so this plugin works by using Plaud's 
 - **Downloads attachments** (images, mind-map PNGs, card PNGs, other files) into a `<note-name>-assets/` folder and references them from the note.
 - **Optional audio download.** Turn on **Audio** to save each recording's original audio next to the note and embed it as a playable clip under an `Audio` heading. Off by default because audio is large (roughly 15 MB per hour). Missing or expired audio never fails an import.
 - **Background auto-sync (optional, off by default).** Checks Plaud on a schedule and imports new recordings automatically, and re-imports recordings you changed in Plaud (edited transcript, corrected speaker names). A re-import overwrites the imported section of that note and its artifacts with Plaud's current version, and keeps text you wrote above or below that section; unchanged notes are never touched. See [Auto-sync](#auto-sync) and [Your own text in an imported note](#your-own-text-in-an-imported-note).
+- **Plaud library.** A tab that lists every recording in your Plaud account and whether it is in your vault. Select any of them, or everything in a filter, and import them in the background while you keep working. See [Plaud library](#plaud-library).
 - **Placeholder notes for unprocessed recordings.** When Plaud has a recording but no transcript or summary yet, the importer writes a small placeholder note (recording ID plus a link back to Plaud) instead of a bare failure, and a later import replaces it automatically. Optional, on by default.
 - **Organize into dated subfolders.** An optional path template (for example `{{YYYY-MM}}`) files notes into per-month, per-week, or per-quarter folders built from the recording date, instead of one flat folder. Attachments follow their note.
 - **Configurable note names.** A note-name template (the same Moment date formats as the subfolder setting, plus a `{{title}}` token) puts the recording date wherever you want it and formats every note name the same way. A Plaud title with no date gets a `YYYY-MM-DD` prefix so notes sort chronologically. The default reproduces the previous `YYYY-MM-DD <title>` naming, so nothing changes unless you set it.
@@ -280,7 +281,7 @@ Optional background sync, **off by default**. When enabled, the plugin checks Pl
 
 - **Enable auto-sync.** Turns the background job on or off.
 - **Sync interval.** How often it checks, from every 15 minutes to once a day.
-- **Older recordings.** What to do with recordings older than the last sync that are missing from your vault, for example after time away from the computer you sync on. **Ask me** (the default) shows a notice with the count and **Import** and **Not now** buttons. **Import them** brings them in without asking. **Leave them out** never asks about them or imports them. Auto-sync looks for them each time Obsidian starts and after you sign in. Recordings you ignored, recordings from sources you turned off, and trashed recordings never count.
+- **Older recordings.** What to do with recordings older than the last sync that are missing from your vault, for example after time away from the computer you sync on. **Ask me** (the default) shows a notice with the count and **Import**, **Review** and **Not now** buttons. **Review** opens the [Plaud library](#plaud-library) on the recordings not yet imported. **Import them** brings them in without asking. **Leave them out** never asks about them or imports them. Auto-sync looks for them each time Obsidian starts and after you sign in. Recordings you ignored, recordings from sources you turned off, and trashed recordings never count.
 
 Each run imports up to 25 recordings. When more are waiting, the next runs continue where it left off until all of them are in your vault. Older recordings you agree to import come in about once a minute, 25 at a time, and a notice tells you when they are all in.
 
@@ -289,6 +290,32 @@ It also re-imports recordings you changed in Plaud since importing them (an edit
 If your Plaud session expires, auto-sync pauses with a single notice and resumes automatically when you reconnect (Test connection, a manual import, re-entering your token, or toggling auto-sync off and on). The notice's **Reconnect** button opens the sign-in that matches your account: the email window for password logins, or the browser bookmarklet flow for Google and Apple accounts.
 
 **Backfill for existing notes:** notes imported before this feature shipped do not carry the version marker auto-sync compares against, so their Plaud-side edits are not detected until the marker exists. Run the command **Plaud Importer: Backfill version markers for auto-sync** once after enabling auto-sync to make your existing library edit-detectable. It only adds a frontmatter marker and never rewrites note content.
+
+### Plaud library
+
+The library lists every recording in your Plaud account and whether it is in your vault. To open it, use any of these:
+
+- The **Plaud Importer: Open library** command.
+- The library icon at the bottom left of the import window.
+- **Open library** in Settings, Import and sync.
+- **Review** on the older-recordings notice.
+
+The buttons at the top count each state and filter the list:
+
+- **Not imported** and **Update available**: recordings you can import from the library.
+- **In vault**: imported and current.
+- **Needs id migration**: imported, but the note is matched by date and length instead of its Plaud ID.
+- **Processing in Plaud**: Plaud has no transcript or summary for it yet.
+- **Ignored**, **Source turned off** and **In Plaud trash**: left out on purpose.
+- **Not in Plaud**: a note whose recording is no longer in your account.
+
+Search, a date range and a source filter narrow the list further. Recordings are grouped by month: open a month to see them. Each row has buttons to import, ignore or open the note.
+
+**Select all** selects every recording in the current filter that you can import. **Import selected in background** then queues them. The import runs 10 recordings at a time while you keep working, with your default import options. A new recording gets a new note, and a recording with an update replaces the imported section of its note, as with auto-sync.
+
+The status bar shows the progress. Click it to pause, resume or cancel the import. The import waits while the import window or auto-sync runs. If your Plaud session expires, it pauses until you sign in again. If you quit Obsidian before it finishes, it continues the next time Obsidian starts.
+
+The library reads the list from Plaud when you open it. **Refresh** reads it again. The list is not saved in your vault or your settings.
 
 ### Recording sources
 

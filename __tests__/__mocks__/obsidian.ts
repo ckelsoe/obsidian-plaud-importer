@@ -101,6 +101,33 @@ export class Notice {
 
 export class App {}
 
+/** Inert base for the library view; the view itself is not driven in tests. */
+export class ItemView {
+	app: unknown;
+	contentEl: ChainableStub = new ChainableStub();
+	constructor(_leaf: unknown) {}
+	registerEvent(_ref: unknown): void {}
+}
+
+export class Menu {
+	addItem(_cb: unknown): this {
+		return this;
+	}
+	showAtMouseEvent(_evt: unknown): void {}
+}
+
+export function debounce<T extends unknown[]>(
+	fn: (...args: T) => unknown,
+): ((...args: T) => void) & { cancel(): void } {
+	return Object.assign((...args: T) => void fn(...args), {
+		cancel: () => undefined,
+	});
+}
+
+export function getLanguage(): string {
+	return 'en';
+}
+
 /**
  * Base class for the plugin under test. Inert: main.ts's own field initializers
  * are what tests care about, and a test that needs a bare instance without
@@ -130,6 +157,10 @@ export class Plugin {
 	}
 	registerDomEvent(_el: unknown, _type: string, _cb: unknown): void {}
 	registerEditorExtension(_extension: unknown): void {}
+	registerView(_type: string, _factory: unknown): void {}
+	addStatusBarItem(): ChainableStub {
+		return new ChainableStub();
+	}
 	loadData(): Promise<unknown> {
 		return Promise.resolve(null);
 	}

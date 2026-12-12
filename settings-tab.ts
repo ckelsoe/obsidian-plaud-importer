@@ -102,6 +102,7 @@ export interface SettingsTabHost extends Plugin {
 	updateRibbonIcon(): void;
 	resumeAutoSyncIfPaused(): void;
 	requestOlderCheck(): void;
+	openLibrary(): Promise<void>;
 	reconcileAutoSync(): void;
 	reconcileSessionRefresh(): void;
 	reconcileSessionExpiryWarning(): void;
@@ -120,6 +121,8 @@ const AUTO_SYNC_DESC =
 	'Off by default. Desktop only. Imports new recordings and re-imports changed ones on a schedule, without asking.';
 const OLDER_RECORDINGS_DESC =
 	'Recordings older than the last sync that are missing from your vault, for example after time away. New recordings are always imported. Checked each time Obsidian starts and after you sign in.';
+const LIBRARY_DESC =
+	'Every recording in Plaud and whether it is in your vault. Import any of them in the background, for example everything from a stretch of time away.';
 const AUTO_SYNC_DETAIL =
 	"A re-import overwrites the imported section of the note and its downloaded files with Plaud's current version, so edits inside that section are lost. Text you write above or below the section is kept, except on the first re-import of a note imported before version 0.46.0. Unchanged notes are never touched. Sync runs for as long as your Plaud session lasts and pauses for a one-click reconnect when it ends.";
 
@@ -2269,6 +2272,25 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 						type: 'group',
 						heading: 'Import window',
 						items: [
+							{
+								name: 'Library',
+								desc: LIBRARY_DESC,
+								aliases: [
+									'all recordings',
+									'import all',
+									'backlog',
+									'history',
+								],
+								render: (setting: Setting) => {
+									setting.addButton((button) =>
+										button
+											.setButtonText('Open library')
+											.onClick(() => {
+												void this.plugin.openLibrary();
+											}),
+									);
+								},
+							},
 							{
 								name: DUPLICATE_HANDLING_NAME,
 								desc: DUPLICATE_HANDLING_DESC,

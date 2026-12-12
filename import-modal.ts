@@ -564,6 +564,8 @@ export class ImportModal extends Modal {
 		app: App,
 		client: PlaudClient,
 		noteWriterOptions: ImportModalOptions,
+		// Opens the library view, from the icon at the left of the buttons.
+		private readonly onOpenLibrary?: () => void,
 	) {
 		super(app);
 		this.client = client;
@@ -1289,6 +1291,20 @@ export class ImportModal extends Modal {
 		const buttonRow = contentEl.createDiv({
 			cls: 'plaud-importer-buttons',
 		});
+		const openLibrary = this.onOpenLibrary;
+		if (openLibrary !== undefined) {
+			const libraryButton = buttonRow.createEl('button', {
+				cls: 'clickable-icon plaud-importer-library-button',
+				attr: {
+					'aria-label': 'Open library: every recording in Plaud',
+				},
+			});
+			setIcon(libraryButton, 'library');
+			libraryButton.addEventListener('click', () => {
+				this.close();
+				openLibrary();
+			});
+		}
 		this.importButton = buttonRow.createEl('button', {
 			text: IMPORT_BUTTON_LABEL,
 			cls: 'mod-cta',
