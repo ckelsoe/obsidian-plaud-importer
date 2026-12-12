@@ -180,16 +180,16 @@ export class LibraryView extends ItemView {
 		const scan = this.host.cachedScan();
 		if (scan === null) {
 			// The sign-in changed since this view read the list (even an empty
-			// list or a failed read): read it again.
-			if (
-				!this.scanning &&
-				this.scannedGeneration !== this.host.scanGeneration()
-			) {
+			// list or a failed read): drop the old rows now, and read the list
+			// again once any refresh still running for the old sign-in ends.
+			if (this.scannedGeneration !== this.host.scanGeneration()) {
 				this.entries = [];
 				this.selected.clear();
 				this.renderChips();
-				void this.runScan();
-				return;
+				if (!this.scanning) {
+					void this.runScan();
+					return;
+				}
 			}
 			this.renderList();
 			return;
@@ -214,6 +214,9 @@ export class LibraryView extends ItemView {
 			this.message = '';
 			this.failedOver = undefined;
 		}
+		// A cached list always belongs to the current sign-in (a change drops
+		// it), so rows built from it are current.
+		this.scannedGeneration = this.host.scanGeneration();
 		this.entries = classifyLibrary(
 			scan.recordings,
 			index,
@@ -402,7 +405,13 @@ export class LibraryView extends ItemView {
 		start.addEventListener('click', () => this.importSelected());
 	}
 
+	/** False when the rows on screen are from before a sign-in change. */
+	private rowsAreCurrent(): boolean {
+		return this.scannedGeneration === this.host.scanGeneration();
+	}
+
 	private importSelected(): void {
+		if (!this.rowsAreCurrent()) return;
 		const recordings = this.entries
 			.filter((e) => this.selected.has(e.key))
 			.map((e) => e.recording)
@@ -529,6 +538,7 @@ export class LibraryView extends ItemView {
 				text: entry.status === 'update' ? 'Update' : 'Import',
 			});
 			button.addEventListener('click', () => {
+				if (!this.rowsAreCurrent()) return;
 				this.host.importInBackground([rec]);
 				new Notice(`Plaud import: "${entry.title}" queued.`);
 			});
@@ -545,7 +555,14 @@ export class LibraryView extends ItemView {
 				button.disabled = true;
 				void this.host
 					.setIgnored(rec.id, !ignored)
-					.then(() => this.reclassify());
+					.catch((err: unknown) => {
+						new Notice(
+							`Plaud library: could not save the ignore list. ${this.host.describeError(err)}`,
+						);
+					})
+					// Redraw from the settings in memory either way, which also
+					// gives the row a working button again.
+					.finally(() => this.reclassify());
 			});
 		}
 		const note = entry.note;

@@ -88,7 +88,8 @@ function makeHost(ids: readonly string[]): RunnerHost {
 	host.libraryStatusEl = null;
 	host.libraryRecordings = new Map(ids.map((id) => [id, rec(id)]));
 	host.libraryListeners = new Set();
-	host.libraryScan = null;
+	// A fresh list, so a batch does not read it again.
+	host.libraryScan = { recordings: ids.map((id) => rec(id)), at: new Date() };
 	host.libraryScanGeneration = 0;
 	host.libraryQueueGeneration = 0;
 	host.librarySignIns = 0;
@@ -375,5 +376,40 @@ describe('library background import', () => {
 			recordings: Recording[];
 		} | null;
 		expect(scan?.recordings.map((r) => r.id)).toHaveLength(51);
+	});
+
+	it('reads the list again before a batch when it is old', async () => {
+		const host = makeHost(['a']);
+		host.libraryScan = {
+			recordings: [rec('a')],
+			at: new Date(Date.now() - 20 * 60 * 1000),
+		};
+		const scan = vi.fn(() => {
+			// Trashed in Plaud since the list was read.
+			host.libraryRecordings.set('a', { ...rec('a'), isTrashed: true });
+			return Promise.resolve({ recordings: [], at: new Date() });
+		});
+		host.scanLibrary = scan;
+		await host.runLibraryBatch();
+		expect(scan).toHaveBeenCalledTimes(1);
+		expect(importCalls.mock.calls[0]?.[0]).toEqual([]);
+		expect(host.settings.libraryImportQueue).toMatchObject({
+			ids: [],
+			total: 0,
+			failed: 0,
+		});
+	});
+
+	it('ignores an expired session reported for an old portal or sign-in', async () => {
+		const host = makeHost(['a']);
+		host.importAutoSyncCandidates = vi.fn(() => {
+			host.resetLibraryScan();
+			return Promise.reject(
+				new PlaudAuthError('token_rejected', 'expired'),
+			);
+		});
+		await host.runLibraryBatch();
+		expect(host.libraryWaitingForSignIn).toBe(false);
+		expect(timers).toHaveLength(1);
 	});
 });

@@ -181,6 +181,9 @@ const LIBRARY_RETRY_MS = 30 * 1000;
 // Notes a batch just wrote are unread for a moment; check again soon.
 const LIBRARY_COLD_RETRY_MS = 2 * 1000;
 const LIBRARY_RESUME_DELAY_MS = 30 * 1000;
+// A batch reads the list again when it is older than this, so a recording
+// trashed or changed in Plaud since then is classified from fresh data.
+const LIBRARY_SCAN_MAX_AGE_MS = 15 * 60 * 1000;
 
 // Standalone HTML page opened in the system browser for one-time bookmark
 // setup. It offers the sign-in bookmarklet (token-candidates.ts) as a
@@ -447,6 +450,7 @@ export default class PlaudImporterPlugin extends Plugin {
 		noteUserSignIn: () => {
 			// The new sign-in may be another account.
 			this.resetLibraryScan();
+			this.resumeLibraryAfterSignIn();
 			if (this.settings.autoSyncOlderRecordings !== 'never') {
 				this.olderCheckDue = true;
 				// A tick already running belongs to the old sign-in: it must not
@@ -2253,6 +2257,15 @@ export default class PlaudImporterPlugin extends Plugin {
 	}
 
 	/** Read the whole list, newest first, and keep it for the session. */
+	/** A sign-in or session renewal landed: a queue waiting for one goes on. */
+	private resumeLibraryAfterSignIn(): void {
+		this.librarySignIns += 1;
+		if (this.libraryWaitingForSignIn) {
+			this.libraryWaitingForSignIn = false;
+			this.scheduleLibraryBatch(0);
+		}
+	}
+
 	/** Forget this session's list, after a sign-in or portal change. */
 	private resetLibraryScan(): void {
 		this.libraryScanGeneration += 1;
@@ -2431,7 +2444,12 @@ export default class PlaudImporterPlugin extends Plugin {
 			const recordingOf = (id: string): Recording | undefined =>
 				this.libraryRecordings.get(PLAUD_PROFILE.canonicalId(id));
 			let index = indexState.index;
-			if (batch.some((id) => recordingOf(id) === undefined)) {
+			const scanAt = this.libraryScan?.at.getTime();
+			if (
+				scanAt === undefined ||
+				Date.now() - scanAt > LIBRARY_SCAN_MAX_AGE_MS ||
+				batch.some((id) => recordingOf(id) === undefined)
+			) {
 				const scan = await this.scanLibrary(
 					() => undefined,
 					stopRequested,
@@ -2504,8 +2522,12 @@ export default class PlaudImporterPlugin extends Plugin {
 			await this.saveSettingsInBackground();
 		} catch (err) {
 			const classification = classifyError(err);
-			if (generation !== this.libraryQueueGeneration) {
-				// A cancelled queue's batch: its failure is not the new queue's.
+			if (
+				generation !== this.libraryQueueGeneration ||
+				scanGeneration !== this.libraryScanGeneration
+			) {
+				// A cancelled queue's batch, or one for the old sign-in or portal:
+				// its failure is not the current session's.
 			} else if (categoryAllowsReauth(classification.category)) {
 				if (signIns !== this.librarySignIns) {
 					// Signed in again while this batch ran: retry with the new session.
@@ -2719,11 +2741,7 @@ export default class PlaudImporterPlugin extends Plugin {
 		// still up. Behind the early return that prompt would be stranded on
 		// screen for the rest of the session.
 		this.clearAutoSyncPauseNotice();
-		this.librarySignIns += 1;
-		if (this.libraryWaitingForSignIn) {
-			this.libraryWaitingForSignIn = false;
-			this.scheduleLibraryBatch(0);
-		}
+		this.resumeLibraryAfterSignIn();
 		if (!this.autoSyncState.paused) return;
 		this.autoSyncState = nextAutoSyncState(this.autoSyncState, 'ok');
 		this.logAutoSync('auto-sync resumed after re-auth');
