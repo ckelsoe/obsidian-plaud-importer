@@ -96,7 +96,7 @@ Open the [Plaud Importer listing](https://community.obsidian.md/plugins/plaud-im
 
 ### Via BRAT (beta and pre-release versions)
 
-[BRAT](https://github.com/TfTHacker/obsidian42-brat) installs and auto-updates plugins straight from GitHub. It is handy before this plugin lands in the catalog, or for tracking pre-release builds.
+[BRAT](https://github.com/TfTHacker/obsidian42-brat) installs and auto-updates plugins straight from GitHub. Use it to get each new release as soon as it is on GitHub, or to try pre-release builds.
 
 1. Install **Obsidian42 - BRAT** from the Obsidian community plugins catalog and enable it.
 2. Open the command palette and run **BRAT: Add a beta plugin for testing**.
