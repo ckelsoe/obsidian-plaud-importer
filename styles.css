@@ -763,6 +763,11 @@
 	color: var(--text-accent-hover);
 }
 
+/* Space between two actions in one notice ("Import" and "Not now"). */
+.plaud-importer-notice-action + .plaud-importer-notice-action {
+	margin-left: var(--size-4-3);
+}
+
 /* The action is a focusable span, not a native link/button, so give keyboard
    users a visible focus ring. */
 .plaud-importer-notice-action:focus-visible {

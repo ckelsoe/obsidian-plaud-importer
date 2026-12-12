@@ -60,6 +60,7 @@ import {
 } from './settings-types';
 import type { SignInMethod } from './reconnect-routing';
 import { describeSignInMethod } from './reconnect-routing';
+import { isOlderRecordingsPolicy } from './auto-sync-older';
 import {
 	isPlaudVersionOverride,
 	plaudVersionLabel,
@@ -100,6 +101,7 @@ export interface SettingsTabHost extends Plugin {
 	openBookmarkSetupPage(): Promise<void>;
 	updateRibbonIcon(): void;
 	resumeAutoSyncIfPaused(): void;
+	requestOlderCheck(): void;
 	reconcileAutoSync(): void;
 	reconcileSessionRefresh(): void;
 	reconcileSessionExpiryWarning(): void;
@@ -116,6 +118,8 @@ const SIGN_IN_NOTE =
 // and varies by account, so this promises no specific lifetime.
 const AUTO_SYNC_DESC =
 	'Off by default. Desktop only. Imports new recordings and re-imports changed ones on a schedule, without asking.';
+const OLDER_RECORDINGS_DESC =
+	'Recordings older than the last sync that are missing from your vault, for example after time away. New recordings are always imported. Checked each time Obsidian starts.';
 const AUTO_SYNC_DETAIL =
 	"A re-import overwrites the imported section of the note and its downloaded files with Plaud's current version, so edits inside that section are lost. Text you write above or below the section is kept, except on the first re-import of a note imported before version 0.46.0. Unchanged notes are never touched. Sync runs for as long as your Plaud session lasts and pauses for a one-click reconnect when it ends.";
 
@@ -2342,6 +2346,28 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 									options: SYNC_INTERVAL_OPTIONS,
 								},
 							},
+							{
+								name: 'Older recordings',
+								desc: OLDER_RECORDINGS_DESC,
+								aliases: [
+									'missing',
+									'gap',
+									'catch up',
+									'backlog',
+									'history',
+								],
+								visible: () =>
+									this.plugin.settings.autoSyncEnabled,
+								control: {
+									type: 'dropdown',
+									key: 'autoSyncOlderRecordings',
+									options: {
+										ask: 'Ask me',
+										always: 'Import them',
+										never: 'Leave them out',
+									},
+								},
+							},
 						],
 					},
 					{
@@ -2575,6 +2601,11 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 			)
 				? Math.min(600, Math.max(1, Math.floor(parsed)))
 				: 20;
+		} else if (key === 'autoSyncOlderRecordings') {
+			if (!isOlderRecordingsPolicy(value)) {
+				return;
+			}
+			this.plugin.settings.autoSyncOlderRecordings = value;
 		} else if (key === 'autoSyncIntervalMinutes') {
 			// Dropdown delivers a string; coerce to a valid interval [15, 1440].
 			this.plugin.settings.autoSyncIntervalMinutes =
@@ -2610,6 +2641,8 @@ export class PlaudImporterSettingsTab extends PluginSettingTab {
 			) {
 				this.plugin.resumeAutoSyncIfPaused();
 			}
+		} else if (key === 'autoSyncOlderRecordings') {
+			this.plugin.requestOlderCheck();
 		} else if (key === 'debug') {
 			// Update the live logger's enabled flag in place so the change takes
 			// effect on the next API call without reinstantiating the client.
