@@ -280,7 +280,7 @@ Optional background sync, **off by default**. When enabled, the plugin checks Pl
 
 - **Enable auto-sync.** Turns the background job on or off.
 - **Sync interval.** How often it checks, from every 15 minutes to once a day.
-- **Older recordings.** What to do with recordings older than the last sync that are missing from your vault, for example after time away from the computer you sync on. **Ask me** (the default) shows a notice with the count and **Import** and **Not now** buttons. **Import them** brings them in without asking. **Leave them out** never asks about them or imports them. Auto-sync looks for them once each time Obsidian starts. Recordings you ignored, recordings from sources you turned off, and trashed recordings never count.
+- **Older recordings.** What to do with recordings older than the last sync that are missing from your vault, for example after time away from the computer you sync on. **Ask me** (the default) shows a notice with the count and **Import** and **Not now** buttons. **Import them** brings them in without asking. **Leave them out** never asks about them or imports them. Auto-sync looks for them each time Obsidian starts and after you sign in. Recordings you ignored, recordings from sources you turned off, and trashed recordings never count.
 
 Each run imports up to 25 recordings. When more are waiting, the next runs continue where it left off until all of them are in your vault. Older recordings you agree to import come in about once a minute, 25 at a time, and a notice tells you when they are all in.
 

@@ -393,6 +393,16 @@ export default class PlaudImporterPlugin extends Plugin {
 		},
 		noteShortLifetimeOnCapture: (token, signInMethod) =>
 			this.sessionRenewal.noteShortLifetimeOnCapture(token, signInMethod),
+		// A sign-in can be to another account: check its older recordings too.
+		// Only ever sets the check, so the session's first full scan is kept.
+		noteUserSignIn: () => {
+			if (this.settings.autoSyncOlderRecordings !== 'never') {
+				this.olderCheckDue = true;
+				// A tick already running belongs to the old sign-in: it must not
+				// consume this check.
+				this.olderCheckGeneration += 1;
+			}
+		},
 		reconcileSessionExpiryWarning: () =>
 			this.sessionRenewal.reconcileExpiryWarning(),
 		reconcileSessionRefresh: () => this.sessionRenewal.reconcileRefresh(),
@@ -1770,7 +1780,11 @@ export default class PlaudImporterPlugin extends Plugin {
 		newRecs: readonly Recording[],
 		changedRecs: readonly Recording[],
 		index: ImportedIndex,
+		// True once the older-recordings choice this tick started with is
+		// replaced: stop, and let the follow-up tick import under the new one.
+		superseded: () => boolean = () => false,
 	): Promise<{ imported: number; updated: number }> {
+		if (superseded()) return { imported: 0, updated: 0 };
 		const client = this.client;
 		if (client === undefined) return { imported: 0, updated: 0 };
 		const options = this.buildImportRuntimeOptions();
@@ -1827,7 +1841,7 @@ export default class PlaudImporterPlugin extends Plugin {
 				// Stop between recordings if the plugin unloads mid-tick, so a
 				// disable/re-enable cannot leave this loop writing while a fresh
 				// instance starts its own tick.
-				observer: { shouldAbort: () => this.disposed },
+				observer: { shouldAbort: () => this.disposed || superseded() },
 			});
 			if (outcome.stop === 'auth-failed') {
 				// token_rejected (not not_configured) is correct here: this batch
@@ -1939,7 +1953,12 @@ export default class PlaudImporterPlugin extends Plugin {
 				// Reuse the index this tick already built (and cold-cache-guarded)
 				// so classification and the writer's dedup share one snapshot.
 				importCandidates: (n, c) =>
-					this.importAutoSyncCandidates(n, c, index),
+					this.importAutoSyncCandidates(
+						n,
+						c,
+						index,
+						() => olderGeneration !== this.olderCheckGeneration,
+					),
 				log: (m, p) => this.logAutoSync(m, p),
 			});
 			// Unloaded mid-tick: saving now could overwrite a newer instance's data.
@@ -1950,8 +1969,19 @@ export default class PlaudImporterPlugin extends Plugin {
 				result.watermarkMs !== undefined &&
 				result.watermarkMs !== this.settings.autoSyncWatermarkMs
 			) {
+				// A sign-in being saved applies its fields after its own write;
+				// wait, so this write does not carry the old ones over it.
+				await this.captureStore.whenIdle();
+				if (this.disposed) return;
+				const saved = this.settings.autoSyncWatermarkMs;
 				this.settings.autoSyncWatermarkMs = result.watermarkMs;
-				await this.saveSettings();
+				try {
+					await this.saveSettings();
+				} catch (err) {
+					// Keep the saved value in memory so the next tick saves again.
+					this.settings.autoSyncWatermarkMs = saved;
+					throw err;
+				}
 			}
 			if (result.imported + result.updated > 0) {
 				new Notice(
@@ -2077,8 +2107,9 @@ export default class PlaudImporterPlugin extends Plugin {
 	}
 
 	/**
-	 * Run a tick for an older-recordings import. A tick that was skipped (an
-	 * import window open) or failed sets no next step, so try again soon.
+	 * Run a tick. While an older-recordings import is under way, a tick that was
+	 * skipped (an import window open) or failed sets no next step, so try again
+	 * soon instead of at the next interval.
 	 */
 	private async runCatchUpTick(): Promise<void> {
 		await this.runAutoSyncTickSafe();
@@ -2135,7 +2166,7 @@ export default class PlaudImporterPlugin extends Plugin {
 		// without ever removing the cleared ones, so they would accumulate.
 		this.autoSyncIntervalId = window.setInterval(
 			() => {
-				void this.runAutoSyncTickSafe();
+				void this.runCatchUpTick();
 			},
 			minutes * 60 * 1000,
 		);
@@ -2144,7 +2175,7 @@ export default class PlaudImporterPlugin extends Plugin {
 		this.autoSyncFirstRunTimeoutId = window.setTimeout(
 			() => {
 				this.autoSyncFirstRunTimeoutId = undefined;
-				void this.runAutoSyncTickSafe();
+				void this.runCatchUpTick();
 			},
 			2 * 60 * 1000,
 		);

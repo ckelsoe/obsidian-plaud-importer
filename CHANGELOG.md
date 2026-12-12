@@ -14,7 +14,7 @@ All notable changes to Plaud Importer will be documented in this file.
 
 ### Added
 
-- **Older recordings setting for auto-sync.** Each time Obsidian starts, auto-sync looks for recordings older than its last sync that are missing from your vault, such as the ones the problem above left behind. By default a notice shows how many there are, with **Import** and **Not now** buttons. Settings, Import and sync, **Older recordings** can import them without asking or skip the check.
+- **Older recordings setting for auto-sync.** Each time Obsidian starts and after you sign in, auto-sync looks for recordings older than its last sync that are missing from your vault, such as the ones the problem above left behind. By default a notice shows how many there are, with **Import** and **Not now** buttons. Settings, Import and sync, **Older recordings** can import them without asking or skip the check.
 
 ## [0.47.1] - 2026-12-03
 

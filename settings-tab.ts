@@ -119,7 +119,7 @@ const SIGN_IN_NOTE =
 const AUTO_SYNC_DESC =
 	'Off by default. Desktop only. Imports new recordings and re-imports changed ones on a schedule, without asking.';
 const OLDER_RECORDINGS_DESC =
-	'Recordings older than the last sync that are missing from your vault, for example after time away. New recordings are always imported. Checked each time Obsidian starts.';
+	'Recordings older than the last sync that are missing from your vault, for example after time away. New recordings are always imported. Checked each time Obsidian starts and after you sign in.';
 const AUTO_SYNC_DETAIL =
 	"A re-import overwrites the imported section of the note and its downloaded files with Plaud's current version, so edits inside that section are lost. Text you write above or below the section is kept, except on the first re-import of a note imported before version 0.46.0. Unchanged notes are never touched. Sync runs for as long as your Plaud session lasts and pauses for a one-click reconnect when it ends.";
 

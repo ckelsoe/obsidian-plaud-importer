@@ -906,3 +906,47 @@ describe('the detected Plaud version commits with the credential (issue #143)', 
 		expect(fromBrowser.message).toMatch(/bookmark/i);
 	});
 });
+
+describe('noteUserSignIn', () => {
+	it('runs for a sign-in the user made, not for a background renewal', async () => {
+		const h = makeHarness();
+		let signIns = 0;
+		h.host.noteUserSignIn = () => {
+			signIns += 1;
+		};
+		await h.store.storeAccessToken(usableToken(), 'browser');
+		expect(signIns).toBe(1);
+		await h.store.storeAccessToken(
+			usableToken(),
+			'window',
+			undefined,
+			true,
+		);
+		expect(signIns).toBe(1);
+	});
+});
+
+describe('whenIdle', () => {
+	it('waits until a queued capture has applied its fields', async () => {
+		const h = makeHarness();
+		let release = (): void => undefined;
+		const slowSave = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		h.host.saveData = async (): Promise<void> => {
+			await slowSave;
+		};
+		const capture = h.store.storeAccessToken(usableToken(), 'browser');
+		let idle = false;
+		const waiting = h.store.whenIdle().then(() => {
+			idle = true;
+		});
+		await Promise.resolve();
+		expect(idle).toBe(false);
+		release();
+		await capture;
+		await waiting;
+		expect(idle).toBe(true);
+		expect(h.host.settings.signInMethod).toBe('browser');
+	});
+});
