@@ -16,6 +16,7 @@ import {
 	type TranscriptPlacement,
 } from 'obsidian-recording-importer-core';
 import type { SignInMethod } from './reconnect-routing';
+import type { OlderRecordingsPolicy } from './auto-sync-older';
 import type { PlaudVersion, PlaudVersionOverride } from './plaud-version';
 
 // Curated list of Lucide icon IDs offered in the "Ribbon icon" setting.
@@ -226,6 +227,13 @@ export interface PlaudImporterSettings {
 	autoSyncEnabled: boolean;
 	// Minutes between auto-sync ticks. Coerced to [15, 1440]; default 60.
 	autoSyncIntervalMinutes: number;
+	// What auto-sync does with older recordings missing from the vault (see
+	// auto-sync-older.ts): ask with a notice, import them, or leave them out.
+	autoSyncOlderRecordings: OlderRecordingsPolicy;
+	// Auto-sync's watermark (runAutoSyncTick in the core library): every
+	// recording edited at or before it was seen by an earlier tick. null until
+	// the first tick.
+	autoSyncWatermarkMs: number | null;
 	// How the current session was captured: the embedded email window or the
 	// browser/bookmarklet flow. Routes Reconnect to the sign-in method that can
 	// work for the account (Google/Apple cannot complete in the embedded
@@ -382,6 +390,8 @@ export const DEFAULT_SETTINGS: PlaudImporterSettings = {
 	autoUpdatePlaudTitle: false,
 	autoSyncEnabled: false,
 	autoSyncIntervalMinutes: 60,
+	autoSyncOlderRecordings: 'ask',
+	autoSyncWatermarkMs: null,
 	signInMethod: '',
 	sessionWarnedForExpMs: 0,
 	settingsVersion: CURRENT_SETTINGS_VERSION,

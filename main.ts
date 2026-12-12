@@ -48,6 +48,13 @@ import {
 	hideManagedMarkers,
 } from 'obsidian-recording-importer-core';
 import { ImportModal, classifyError } from './import-modal';
+import {
+	isCatchUpPending,
+	isOlderRecordingsPolicy,
+	nextOlderCheckStep,
+	olderMissingMessage,
+	type OlderCheckStep,
+} from './auto-sync-older';
 import { focusMainWindow } from './main-window';
 import { PLAUD_ERROR_POLICY } from './plaud-errors';
 import {
@@ -135,6 +142,16 @@ const PLAUD_WEB_URL = DEFAULT_SIGN_IN_PORTAL_URL;
 // per-device state: in data.json, a vault synced between machines carried one
 // machine's id to the others and broke their session renewal.
 const DEVICE_ID_STORAGE_KEY = 'plaud-importer-device-id';
+
+// Auto-sync list paging: 50 is the 3.0 API's default page and 4.0 accepts it.
+// 1,000 pages bound a full scan at 50,000 recordings per tick, far past any
+// real account, so a full scan reads the whole list.
+// shortcut: older recordings past 50,000 are not counted; page from an offset
+// if an account ever gets near that.
+const AUTO_SYNC_PAGE_SIZE = 50;
+const AUTO_SYNC_MAX_PAGES = 1000;
+// Gap between the ticks that import older recordings the user agreed to.
+const OLDER_CATCH_UP_DELAY_MS = 60 * 1000;
 
 // Standalone HTML page opened in the system browser for one-time bookmark
 // setup. It offers the sign-in bookmarklet (token-candidates.ts) as a
@@ -265,6 +282,16 @@ export default class PlaudImporterPlugin extends Plugin {
 	private autoSyncIntervalId: number | undefined;
 	private autoSyncFirstRunTimeoutId: number | undefined;
 	private autoSyncState: AutoSyncState = INITIAL_AUTO_SYNC_STATE;
+	// Older-recordings check (auto-sync-older.ts). The first tick of each session
+	// runs a full scan; while an approved import of older recordings runs, every
+	// tick does, spaced by olderCatchUpTimeoutId instead of the interval.
+	private olderCheckDue = true;
+	private olderImportApproved = false;
+	private olderCatchUpTimeoutId: number | undefined;
+	private olderCheckGeneration = 0;
+	// The last tick saw work only a full scan is sure to reach (core `rescan`).
+	private rescanDue = false;
+	private olderAskNotice: Notice | null = null;
 	// Pre-expiry session warning timer (issue #78). A real scheduled timeout,
 	// deliberately NOT an auto-sync tick hook: auto-sync defaults off and its
 	// cadence misses short warn windows. Armed by
@@ -366,6 +393,16 @@ export default class PlaudImporterPlugin extends Plugin {
 		},
 		noteShortLifetimeOnCapture: (token, signInMethod) =>
 			this.sessionRenewal.noteShortLifetimeOnCapture(token, signInMethod),
+		// A sign-in can be to another account: check its older recordings too.
+		// Only ever sets the check, so the session's first full scan is kept.
+		noteUserSignIn: () => {
+			if (this.settings.autoSyncOlderRecordings !== 'never') {
+				this.olderCheckDue = true;
+				// A tick already running belongs to the old sign-in: it must not
+				// consume this check.
+				this.olderCheckGeneration += 1;
+			}
+		},
 		reconcileSessionExpiryWarning: () =>
 			this.sessionRenewal.reconcileExpiryWarning(),
 		reconcileSessionRefresh: () => this.sessionRenewal.reconcileRefresh(),
@@ -968,6 +1005,10 @@ export default class PlaudImporterPlugin extends Plugin {
 		if (this.autoSyncFirstRunTimeoutId !== undefined) {
 			window.clearTimeout(this.autoSyncFirstRunTimeoutId);
 			this.autoSyncFirstRunTimeoutId = undefined;
+		}
+		if (this.olderCatchUpTimeoutId !== undefined) {
+			window.clearTimeout(this.olderCatchUpTimeoutId);
+			this.olderCatchUpTimeoutId = undefined;
 		}
 		// Both renewal timers and the notices they own, in one teardown.
 		this.sessionRenewal.dispose();
@@ -1739,7 +1780,11 @@ export default class PlaudImporterPlugin extends Plugin {
 		newRecs: readonly Recording[],
 		changedRecs: readonly Recording[],
 		index: ImportedIndex,
+		// True once the older-recordings choice this tick started with is
+		// replaced: stop, and let the follow-up tick import under the new one.
+		superseded: () => boolean = () => false,
 	): Promise<{ imported: number; updated: number }> {
+		if (superseded()) return { imported: 0, updated: 0 };
 		const client = this.client;
 		if (client === undefined) return { imported: 0, updated: 0 };
 		const options = this.buildImportRuntimeOptions();
@@ -1796,7 +1841,7 @@ export default class PlaudImporterPlugin extends Plugin {
 				// Stop between recordings if the plugin unloads mid-tick, so a
 				// disable/re-enable cannot leave this loop writing while a fresh
 				// instance starts its own tick.
-				observer: { shouldAbort: () => this.disposed },
+				observer: { shouldAbort: () => this.disposed || superseded() },
 			});
 			if (outcome.stop === 'auth-failed') {
 				// token_rejected (not not_configured) is correct here: this batch
@@ -1855,6 +1900,9 @@ export default class PlaudImporterPlugin extends Plugin {
 		// tick. Every early return from here runs through the finally that clears
 		// the flag.
 		this.autoSyncTickInFlight = true;
+		// A setting change or an Import click during this tick bumps the
+		// generation: this tick then leaves the older check to a fresh tick.
+		const olderGeneration = this.olderCheckGeneration;
 		try {
 			// One pass: cold-cache guard and index build fused (see
 			// buildImportedIndexWithColdCheck). A cold cache would make the index
@@ -1873,10 +1921,20 @@ export default class PlaudImporterPlugin extends Plugin {
 			}
 			const index = indexState.index;
 
+			const policy = this.settings.autoSyncOlderRecordings;
+			// The session's first tick always reads the whole list: it also
+			// repairs changed notes an earlier tick passed by.
+			const olderCheck = this.olderCheckDue;
+			const fullScan = olderCheck || this.rescanDue;
+			const importOlder =
+				olderCheck && (policy === 'always' || this.olderImportApproved);
 			const result = await runAutoSyncTick({
-				pageSize: PAGE_SIZE,
+				pageSize: AUTO_SYNC_PAGE_SIZE,
 				maxImportsPerTick: 25,
-				maxPagesPerTick: 5,
+				maxPagesPerTick: AUTO_SYNC_MAX_PAGES,
+				watermarkMs: this.settings.autoSyncWatermarkMs,
+				fullScan,
+				importOlder,
 				// Honor the ignore set: an ignored recording is never pulled in the
 				// background. Rebuilt each tick so an ignore/unignore mid-session
 				// takes effect on the next run. Per-element re-tag (branded id).
@@ -1895,16 +1953,53 @@ export default class PlaudImporterPlugin extends Plugin {
 				// Reuse the index this tick already built (and cold-cache-guarded)
 				// so classification and the writer's dedup share one snapshot.
 				importCandidates: (n, c) =>
-					this.importAutoSyncCandidates(n, c, index),
+					this.importAutoSyncCandidates(
+						n,
+						c,
+						index,
+						() => olderGeneration !== this.olderCheckGeneration,
+					),
 				log: (m, p) => this.logAutoSync(m, p),
 			});
+			// Unloaded mid-tick: saving now could overwrite a newer instance's data.
+			if (this.disposed) return;
+			this.rescanDue = result.rescan;
 			this.autoSyncState = nextAutoSyncState(this.autoSyncState, 'ok');
+			if (
+				result.watermarkMs !== undefined &&
+				result.watermarkMs !== this.settings.autoSyncWatermarkMs
+			) {
+				// A sign-in being saved applies its fields after its own write;
+				// wait, so this write does not carry the old ones over it.
+				await this.captureStore.whenIdle();
+				if (this.disposed) return;
+				const saved = this.settings.autoSyncWatermarkMs;
+				this.settings.autoSyncWatermarkMs = result.watermarkMs;
+				try {
+					await this.saveSettings();
+				} catch (err) {
+					// Keep the saved value in memory so the next tick saves again.
+					this.settings.autoSyncWatermarkMs = saved;
+					throw err;
+				}
+			}
 			if (result.imported + result.updated > 0) {
 				new Notice(
 					`Plaud auto-sync: imported ${result.imported} new, updated ${result.updated}.`,
 				);
 			}
 			this.logAutoSync('tick complete', result);
+			if (olderCheck && olderGeneration === this.olderCheckGeneration) {
+				this.applyOlderCheckStep(
+					policy === 'never'
+						? { kind: 'done' }
+						: nextOlderCheckStep({
+								importing: importOlder,
+								olderMissing: result.olderMissing,
+								written: result.imported + result.updated,
+							}),
+				);
+			}
 		} catch (err) {
 			const classification = classifyError(err);
 			const outcome = tickOutcomeForCategory(classification.category);
@@ -1948,7 +2043,102 @@ export default class PlaudImporterPlugin extends Plugin {
 			});
 		} finally {
 			this.autoSyncTickInFlight = false;
+			if (
+				olderGeneration !== this.olderCheckGeneration &&
+				!this.disposed
+			) {
+				void this.runAutoSyncTickSafe();
+			}
 		}
+	}
+
+	/** Act on a full-scan tick's older-recordings result (auto-sync-older.ts). */
+	private applyOlderCheckStep(step: OlderCheckStep): void {
+		if (this.disposed) return;
+		if (step.kind === 'continue') {
+			if (this.olderCatchUpTimeoutId !== undefined) {
+				window.clearTimeout(this.olderCatchUpTimeoutId);
+			}
+			this.olderCatchUpTimeoutId = window.setTimeout(() => {
+				this.olderCatchUpTimeoutId = undefined;
+				void this.runCatchUpTick();
+			}, OLDER_CATCH_UP_DELAY_MS);
+			return;
+		}
+		const wasImporting = this.olderImportApproved;
+		this.olderCheckDue = false;
+		this.olderImportApproved = false;
+		if (step.kind === 'done') {
+			if (wasImporting) {
+				new Notice(
+					'Plaud auto-sync: all older recordings are in your vault.',
+				);
+			}
+		} else if (step.kind === 'stalled') {
+			new Notice(
+				`Plaud auto-sync: ${step.count} older recordings could not be imported. Use the import window to import them.`,
+			);
+		} else {
+			this.clearOlderAskNotice();
+			this.olderAskNotice = this.showActionNotice(
+				olderMissingMessage(step.count),
+				'Import',
+				() => this.approveOlderImport(),
+				'Not now',
+			);
+		}
+	}
+
+	/** Take down the older-recordings Import notice, if one is on screen. */
+	private clearOlderAskNotice(): void {
+		if (this.olderAskNotice === null) return;
+		this.olderAskNotice.hide();
+		this.actionNotices.delete(this.olderAskNotice);
+		this.olderAskNotice = null;
+	}
+
+	/** The user agreed to import the older recordings: start now. */
+	private approveOlderImport(): void {
+		this.clearOlderAskNotice();
+		this.olderImportApproved = true;
+		this.olderCheckDue = true;
+		this.olderCheckGeneration += 1;
+		void this.runCatchUpTick();
+	}
+
+	/**
+	 * Run a tick. While an older-recordings import is under way, a tick that was
+	 * skipped (an import window open) or failed sets no next step, so try again
+	 * soon instead of at the next interval.
+	 */
+	private async runCatchUpTick(): Promise<void> {
+		await this.runAutoSyncTickSafe();
+		if (
+			!this.disposed &&
+			this.olderCatchUpTimeoutId === undefined &&
+			isCatchUpPending({
+				autoSyncEnabled: this.settings.autoSyncEnabled,
+				paused: this.autoSyncState.paused,
+				olderCheckDue: this.olderCheckDue,
+				approved: this.olderImportApproved,
+				policy: this.settings.autoSyncOlderRecordings,
+			})
+		) {
+			this.applyOlderCheckStep({ kind: 'continue' });
+		}
+	}
+
+	/**
+	 * Check for older recordings again, for a change to the "Older recordings"
+	 * setting. Leaving them out turns the check off for this session.
+	 */
+	requestOlderCheck(): void {
+		this.olderCheckDue = this.settings.autoSyncOlderRecordings !== 'never';
+		// A new choice replaces an earlier Import click and its notice.
+		this.olderImportApproved = false;
+		this.clearOlderAskNotice();
+		this.olderCheckGeneration += 1;
+		if (this.olderCheckDue) void this.runCatchUpTick();
 	}
 
 	/**
@@ -1976,7 +2166,7 @@ export default class PlaudImporterPlugin extends Plugin {
 		// without ever removing the cleared ones, so they would accumulate.
 		this.autoSyncIntervalId = window.setInterval(
 			() => {
-				void this.runAutoSyncTickSafe();
+				void this.runCatchUpTick();
 			},
 			minutes * 60 * 1000,
 		);
@@ -1985,7 +2175,7 @@ export default class PlaudImporterPlugin extends Plugin {
 		this.autoSyncFirstRunTimeoutId = window.setTimeout(
 			() => {
 				this.autoSyncFirstRunTimeoutId = undefined;
-				void this.runAutoSyncTickSafe();
+				void this.runCatchUpTick();
 			},
 			2 * 60 * 1000,
 		);
@@ -2135,6 +2325,8 @@ export default class PlaudImporterPlugin extends Plugin {
 		message: string,
 		actionLabel: string,
 		onAction: () => unknown,
+		// Optional second button that only closes the notice ("Not now").
+		dismissLabel?: string,
 	): Notice {
 		const frag = createFragment();
 		frag.createSpan({ text: `${message} ` });
@@ -2145,6 +2337,14 @@ export default class PlaudImporterPlugin extends Plugin {
 			cls: 'plaud-importer-notice-action',
 			attr: { role: 'button', tabindex: '0' },
 		});
+		const dismissEl =
+			dismissLabel === undefined
+				? null
+				: frag.createSpan({
+						text: dismissLabel,
+						cls: 'plaud-importer-notice-action',
+						attr: { role: 'button', tabindex: '0' },
+					});
 		// 0 = stay until the user acts (or dismisses); an auth pause is not a
 		// message to blink past.
 		const notice = new Notice(frag, 0);
@@ -2171,13 +2371,23 @@ export default class PlaudImporterPlugin extends Plugin {
 				}
 			})();
 		};
-		actionEl.addEventListener('click', activate);
-		actionEl.addEventListener('keydown', (evt) => {
-			if (evt.key === 'Enter' || evt.key === ' ') {
-				evt.preventDefault();
-				activate();
-			}
-		});
+		const dismiss = (): void => {
+			this.actionNotices.delete(notice);
+			notice.hide();
+		};
+		for (const [el, run] of [
+			[actionEl, activate],
+			[dismissEl, dismiss],
+		] as const) {
+			if (el === null) continue;
+			el.addEventListener('click', run);
+			el.addEventListener('keydown', (evt) => {
+				if (evt.key === 'Enter' || evt.key === ' ') {
+					evt.preventDefault();
+					run();
+				}
+			});
+		}
 		// Returned so a caller can dismiss its own notice when it goes stale
 		// (the pre-expiry warning does, on credential change). Most callers
 		// ignore it.
@@ -2902,6 +3112,18 @@ export default class PlaudImporterPlugin extends Plugin {
 		// moves off Plaud's pre-release servers to production without a new
 		// sign-in (see migrateApiBaseUrl for why that is safe).
 		this.settings.apiBaseUrl = migrateApiBaseUrl(this.settings.apiBaseUrl);
+		// Auto-sync's older-recordings setting and watermark come from editable
+		// data.json: an unknown policy reads as the default (ask), and a watermark
+		// that is not a finite number restarts from the vault's newest marker.
+		if (!isOlderRecordingsPolicy(this.settings.autoSyncOlderRecordings)) {
+			this.settings.autoSyncOlderRecordings = 'ask';
+		}
+		if (
+			typeof this.settings.autoSyncWatermarkMs !== 'number' ||
+			!Number.isFinite(this.settings.autoSyncWatermarkMs)
+		) {
+			this.settings.autoSyncWatermarkMs = null;
+		}
 		// Repair a hand-edited or unknown transcript placement to the default, so
 		// the dropdown and the writer agree on what is in effect.
 		if (!isTranscriptPlacement(this.settings.transcriptPlacement)) {

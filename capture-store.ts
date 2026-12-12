@@ -190,6 +190,8 @@ export interface CaptureStoreHost<S extends CaptureSettings> {
 	clearRefreshFailure(): void;
 	/** One-time short-session heads-up (issue #78). Suppressed for background stores. */
 	noteShortLifetimeOnCapture(token: string, signInMethod: SignInMethod): void;
+	/** A sign-in the user made, never a background renewal: the account may be new. */
+	noteUserSignIn?(): void;
 	reconcileSessionExpiryWarning(): void;
 	reconcileSessionRefresh(): void;
 	/** Redraw the settings tab's status line and secret picker, if it is open. */
@@ -299,6 +301,15 @@ export class CaptureStore<S extends CaptureSettings> {
 				detectedVersion,
 			),
 		);
+	}
+
+	/**
+	 * Resolves once every capture store already queued has finished. A
+	 * background settings write awaits this, so it does not write live
+	 * settings snapshotted before a capture applies its fields.
+	 */
+	whenIdle(): Promise<void> {
+		return this.captureStoreChain.then(() => undefined);
 	}
 
 	/** Runs capture stores one at a time, in the order they were called. */
@@ -543,6 +554,7 @@ export class CaptureStore<S extends CaptureSettings> {
 			guarded('short-lifetime notice', () =>
 				this.host.noteShortLifetimeOnCapture(token, signInMethod),
 			);
+			guarded('sign-in note', () => this.host.noteUserSignIn?.());
 		}
 		guarded('expiry-warning reconcile', () =>
 			this.host.reconcileSessionExpiryWarning(),

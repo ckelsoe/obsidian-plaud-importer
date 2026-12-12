@@ -6,6 +6,16 @@ All notable changes to Plaud Importer will be documented in this file.
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-12
+
+### Fixed
+
+- **Auto-sync stopped after 25 recordings.** When more than 25 new recordings were waiting (after time away, or while sync was paused), auto-sync imported the newest 25 and never came back for the rest. It now keeps going, 25 per run, until all of them are in your vault. (#199)
+
+### Added
+
+- **Older recordings setting for auto-sync.** Each time Obsidian starts and after you sign in, auto-sync looks for recordings older than its last sync that are missing from your vault, such as the ones the problem above left behind. By default a notice shows how many there are, with **Import** and **Not now** buttons. Settings, Import and sync, **Older recordings** can import them without asking or skip the check.
+
 ## [0.47.1] - 2026-12-03
 
 ### Changed
