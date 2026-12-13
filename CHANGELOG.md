@@ -6,6 +6,18 @@ All notable changes to Plaud Importer will be documented in this file.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-13
+
+Plaud Importer is now stable. Version 1.0.0 brings one fix; nothing else changes in use.
+
+### Fixed
+
+- **Audio missing after the session expired during an import.** When your Plaud session expired while the plugin fetched a recording's audio, the note was saved without its audio, and no later sync or import brought the audio in. The note is now marked as changed: after you sign in again, auto-sync updates it with its audio, and the library and the import window list it as an update.
+
+### Changed
+
+- Uses version 0.3.3 of the shared recording importer library.
+
 ## [0.49.0] - 2026-12-12
 
 ### Added
