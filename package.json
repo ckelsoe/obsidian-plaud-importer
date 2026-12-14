@@ -28,7 +28,7 @@
 	"author": "Charles Kelsoe (ckelsoe)",
 	"license": "MIT",
 	"dependencies": {
-		"obsidian-recording-importer-core": "github:ckelsoe/obsidian-recording-importer-core#v0.3.3"
+		"obsidian-recording-importer-core": "github:ckelsoe/obsidian-recording-importer-core#v0.2.1"
 	},
 	"devDependencies": {
 		"@codemirror/state": "^6.7.6",
@@ -37,7 +37,7 @@
 		"@stryker-mutator/core": "^10.1.1",
 		"@stryker-mutator/vitest-runner": "^10.1.1",
 		"@types/node": "^24.19.4",
-		"bestzip": "^4.0.4",
+		"bestzip": "^4.0.5",
 		"esbuild": "^0.28.2",
 		"eslint": "^9.39.2",
 		"eslint-config-prettier": "^10.1.9",
@@ -45,15 +45,15 @@
 		"eslint-plugin-sonarjs": "^4.2.3",
 		"globals": "^17.15.0",
 		"husky": "^9.1.7",
-		"knip": "^6.50.0",
-		"lucide-static": "^1.85.0",
+		"knip": "^6.53.0",
+		"lucide-static": "^1.88.0",
 		"moment": "^2.31.0",
 		"obsidian": "^1.14.4",
-		"prettier": "^3.10.1",
+		"prettier": "^3.10.2",
 		"tslib": "^2.9.1",
 		"type-coverage": "^2.31.2",
 		"typescript": "~6.0.3",
-		"typescript-eslint": "^8.74.0",
+		"typescript-eslint": "^8.75.0",
 		"vitest": "^5.1.2"
 	},
 	"overrides": {
@@ -64,7 +64,7 @@
 		"browserslist": "^4.28.7",
 		"cross-spawn": "^7.1.0",
 		"fast-uri": "^3.1.9",
-		"glob": "^14.0.7",
+		"glob": "^14.0.9",
 		"handlebars": "^4.7.10",
 		"js-yaml": "^4.3.2",
 		"minimatch@10": "^11.0.10",
